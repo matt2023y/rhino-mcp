@@ -53,7 +53,7 @@ Windows PowerShell 命令结构（交互流程中必须先收集两个目录，�
 
 macOS 终端：
 ```sh
-"/Applications/Rhino 8.app/Contents/Resources/bin/yak" install "/实际路径/rhinomcpplugin-1.0.0-rh8_19-any.yak"
+"/Applications/Rhino 8.app/Contents/Resources/bin/yak" install "/实际路径/rhinomcpplugin-<yyyy.M.d.Hmm>-rh8_19-any.yak"
 ```
 
 安装方式见 [Yak 官方命令说明](https://developer.rhino3d.com/guides/yak/yak-cli-reference/)。插件只使用 Rhino 所在机器用户目录的 `.rhino-mcp/config.json`，缺少或无效时自动生成端口和随机 token。

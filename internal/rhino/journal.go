@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -200,12 +199,9 @@ func effectivePlan(steps []journalStep, from string) ([]journalStep, error) {
 	return plan, nil
 }
 func saveImage(encoded, path, id string) (artifact, error) {
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	data, err := decodeCapture(encoded)
 	if err != nil {
-		return artifact{}, errors.New("invalid capture base64")
-	}
-	if len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
-		return artifact{}, errors.New("capture is not PNG")
+		return artifact{}, err
 	}
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return artifact{}, err
@@ -307,6 +303,9 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 			return out
 		}
 		if tool == "capture" {
+			if _, err := decodeCapture(value); err != nil {
+				return resultError(err)
+			}
 			return toolResult{Content: []toolContent{{Type: "image", MimeType: "image/png", Data: value}}}
 		}
 		return toolResult{Content: []toolContent{{Type: "text", Text: firstNonEmpty(redact(value, cfg), "OK")}}}

@@ -19,6 +19,22 @@ type rhinoRequest struct {
 }
 type uncertainError struct{ err error }
 
+const (
+	maxResponseBytes        = 24 << 20
+	maxCaptureResponseBytes = 128 << 20 // Room for a 16 MP PNG, Base64 and JSON escaping.
+)
+
+func readPluginResponse(body io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, errors.New("response body interrupted")
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("Rhino response exceeds %d-byte limit", limit)
+	}
+	return data, nil
+}
+
 func (e *uncertainError) Error() string {
 	return "Rhino execution state is uncertain; inspect before retrying: " + e.err.Error()
 }
@@ -55,10 +71,14 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 				}
 				return "", &uncertainError{errors.New(redact(err.Error(), cfg))}
 			}
-			data, readErr := io.ReadAll(io.LimitReader(res.Body, 24<<20))
+			limit := int64(maxResponseBytes)
+			if request.Action == "capture" {
+				limit = maxCaptureResponseBytes
+			}
+			data, readErr := readPluginResponse(res.Body, limit)
 			res.Body.Close()
 			if readErr != nil {
-				return "", &uncertainError{errors.New("response body interrupted")}
+				return "", &uncertainError{readErr}
 			}
 			switch res.StatusCode {
 			case 401, 404, 503:

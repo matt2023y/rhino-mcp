@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net7.0</TargetFramework>
+    <!-- Yak accepts a four-part System.Version when numeric fields have no leading zero. -->
+    <Version>$([System.DateTime]::Now.ToString('yyyy.M.d.Hmm'))</Version>
+    <!-- Do not append +git metadata to the timestamp version. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <OutputType>Library</OutputType>
     <TargetExt>.rhp</TargetExt>

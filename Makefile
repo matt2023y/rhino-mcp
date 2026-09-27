@@ -3,10 +3,10 @@ DOTNET ?= dotnet
 YAK ?= $(CURDIR)/yak
 YAK_PLATFORM ?= any
 YAK_DOTNET_ROOT ?= $(if $(DOTNET_ROOT),$(DOTNET_ROOT),$(shell $(DOTNET) --list-runtimes 2>/dev/null | sed -n 's|^Microsoft.NETCore.App 8\.[^[]*\[\(.*\)/shared/Microsoft.NETCore.App\]$$|\1|p' | head -n 1))
-.PHONY: help build build-windows build-macos test plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
+.PHONY: help build build-windows build-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
 
 help:
-	@echo "build / build-windows; build-macos; package: both platforms; package-windows; package-macos; package-plugin: existing RHP to Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; plugin; plugin-test; config; server"
+	@echo "build / build-windows; build-macos; package: both platforms; package-windows; package-macos; package-plugin: existing RHP to Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; check: tests, vet and plugin build; plugin; plugin-test; config; server"
 
 build: build-windows build-macos plugin
 
@@ -30,6 +30,9 @@ build-macos:
 
 test:
 	go test ./...
+
+check: test plugin-test plugin
+	go vet ./...
 
 config:
 	go run ./cmd/rhino-tool config

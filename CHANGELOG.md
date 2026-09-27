@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-09-27 — 修复截图空图误报和大图响应截断
+
+- `plugin/RhinoMcpPlugin.csproj` 在构建时自动生成 `yyyy.M.d.Hmm` 形式的 Yak 版本号（年、月、日、时分均用点分隔；月、日不补前导零，避免 Yak 版本解析歧义）；`plugin/manifest.yml` 保持 `version: $version`，Yak 会从程序集版本生成包版本和文件名。
+- 根据目标 Rhino 中原生 `ScreenCaptureToFile` 可用而 `ViewCapture.CaptureToBitmap` 返回空图的验证结果，截图改为执行原生 `ScreenCaptureToFile` 写入临时 PNG，再缩放到请求尺寸并返回；沿用当前视口透明背景和网格设置。
+- 临时 PNG 固定为 `rhino-mcp-screencapture_<进程ID>.png`；每次调用写入前删除旧文件，读取、缩放和编码完成后立即删除，避免截图调用不断生成新的临时文件。
+- 插件校验截图尺寸并拒绝全透明像素缓冲区；临时文件和位图资源在返回前及时释放，不修改几何或相机。
+- Go 端在输出截图前完整解码 PNG，限制尺寸与总像素并检查透明通道；普通调用、独立重放和兼容 replay 模式均拒绝损坏或全透明图片。允许合法的不透明纯色画面。
+- 截图响应读取上限由 24 MiB 提升为 128 MiB，其他操作保持 24 MiB；通过多读取一个字节识别超限，明确报错且不自动重发。
+- 新增 PNG 内容、错误记录、重放停止及大响应边界回归测试；将原有校验和无效的固定 PNG 测试样本替换为实际编码生成的图片。
+- 新增 `make check` 统一运行 Go 测试、vet、插件配置测试与 Release 编译，README 补充截图行为和验证范围。
+- 验证：`make check` 全部通过（Go 回归测试、vet、插件配置测试、Release 编译），插件编译 0 警告 / 0 错误，`git diff --check` 通过；`make package-plugin` 会生成当前时间版本的 `dist/yak/rhinomcpplugin-<yyyy.M.d.Hmm>-rh8_19-any.yak`。未安装已生成的 Yak，尚未在目标 Rhino 内进行实际截图验证。
+
 ## 2026-09-22 — 精简安装说明
 
 - 将两份详细安装文档替换为根目录 `INSTALL.md`，中英文仅保留选 ZIP、交给 Codex 安装 skill、输入“配置 犀牛 MCP”并按提示完成的流程。

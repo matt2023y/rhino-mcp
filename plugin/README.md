@@ -13,7 +13,7 @@
 
 ## Yak 打包
 
-在 `src` 目录执行 `make package-plugin`，使用根目录的 `yak` 打包现有 Release `.rhp` 和 `.deps.json`，输出到 `dist/yak/`。需要先重新编译时执行 `make plugin`。`plugin/manifest.yml` 的版本由 Yak 从程序集自动读取，作者字段沿用程序集的 Company 名称。
+在 `src` 目录执行 `make package-plugin`，使用根目录的 `yak` 打包现有 Release `.rhp` 和 `.deps.json`，输出到 `dist/yak/`。需要先重新编译时执行 `make plugin`。插件程序集版本在构建时自动生成，格式为 `yyyy.M.d.Hmm`；`plugin/manifest.yml` 的版本由 Yak 从程序集自动读取，作者字段沿用程序集的 Company 名称。
 
 `make package-windows`、`make package-macos` 和 `make package` 会自动执行 Yak 打包，将本次生成的 `.yak` 放入对应 skill 文件夹和 ZIP 的 `bin/` 下。`.build/yak-package/` 只保存本次生成的安装包，历史版本不会混入 skill 压缩包。
 
