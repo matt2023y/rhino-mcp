@@ -38,6 +38,7 @@ func TestLargeCaptureResponseAndNonCaptureLimit(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		io.Copy(io.Discard, r.Body)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": value})
 	}))
 	defer server.Close()

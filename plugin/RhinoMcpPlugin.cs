@@ -25,10 +25,12 @@ namespace RhinoMcpPlugin
     {
         private const int MaxRequestBodyBytes = 2 * 1024 * 1024;
         private const int MaxConcurrentConnections = 32;
-        private const long MaxCapturePixels = 16_000_000;
 
         private readonly object _lifecycleGate = new object();
         private TcpListener _listener;
+        private bool _allowLan;
+        private readonly string _instance = Guid.NewGuid().ToString("N");
+        private readonly TaskRegistry _tasks = new();
         private CancellationTokenSource _cts;
         private readonly SemaphoreSlim _operationGate = new SemaphoreSlim(1, 1);
         private readonly SemaphoreSlim _connectionGate = new SemaphoreSlim(MaxConcurrentConnections, MaxConcurrentConnections);
@@ -65,6 +67,7 @@ namespace RhinoMcpPlugin
                     // from loading the plugin; fall back to a dynamic endpoint.
                     RhinoApp.WriteLine($"[RhinoMCP] config.json ignored: {ex.Message}");
                 }
+                _allowLan = localConfig?.AllowLan == true;
                 var reusable = localConfig == null ? FindReusableEndpoint() : null;
                 _token = localConfig?.Token ?? reusable?.Info.Token ?? NewToken();
                 StartListener(localConfig?.Port ?? reusable?.Info.Port ?? 0);
@@ -117,7 +120,7 @@ namespace RhinoMcpPlugin
 
         private void StartListenerOnPort(int port)
         {
-            _listener = new TcpListener(IPAddress.Any, port);
+            _listener = new TcpListener(_allowLan ? IPAddress.Any : IPAddress.Loopback, port);
             try
             {
                 _listener.Start(MaxConcurrentConnections);
@@ -129,7 +132,7 @@ namespace RhinoMcpPlugin
                 throw;
             }
             _port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _listenAddresses = GetAllowedLocalAddresses();
+            _listenAddresses = _allowLan ? GetAllowedLocalAddresses() : new[] { IPAddress.Loopback };
         }
 
         private void WriteEndpointFile()
@@ -367,9 +370,7 @@ namespace RhinoMcpPlugin
             };
             _unobservedTaskExceptionHandler = (_, args) =>
             {
-                args.SetObserved();
                 SafeWriteLine($"[RhinoMCP] unobserved task exception: {args.Exception}");
-                CleanupEndpointFiles();
             };
             AppDomain.CurrentDomain.UnhandledException += _unhandledExceptionHandler;
             TaskScheduler.UnobservedTaskException += _unobservedTaskExceptionHandler;
@@ -458,7 +459,7 @@ namespace RhinoMcpPlugin
                         await WriteJson(stream, 200, new { success = true }, cancellationToken);
                         return;
                     }
-                    if (request.Path != "/mcp")
+                    if (request.Path != "/mcp/v2")
                     {
                         await WriteJson(stream, 404, new { success = false, error = "Not found" }, cancellationToken);
                         return;
@@ -487,16 +488,8 @@ namespace RhinoMcpPlugin
                         return;
                     }
 
-                    await _operationGate.WaitAsync(cancellationToken);
-                    try
-                    {
-                        var result = await Execute(payload);
-                        await WriteJson(stream, 200, new { success = true, data = result }, cancellationToken);
-                    }
-                    finally
-                    {
-                        _operationGate.Release();
-                    }
+                    var result = await Dispatch(payload, cancellationToken);
+                    await WriteJson(stream, 200, new { success = true, data = result }, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -514,28 +507,72 @@ namespace RhinoMcpPlugin
             }
         }
 
-        private async Task<string> Execute(Req request)
+        private string Target(RhinoDoc doc) => FormattableString.Invariant(
+            $"{_instance}-{doc.RuntimeSerialNumber}-{doc.ModelUnitSystem}-{doc.ModelAbsoluteTolerance:R}");
+
+        private async Task<string> Dispatch(Req request, CancellationToken shutdown)
         {
-            switch (request.Action)
+            if (request.Action == "task_status" || request.Action == "task_cancel")
+                return _tasks.Query(GetString(request.Params, "id"), request.Action == "task_cancel");
+            if (request.Action == "bind")
+                return await Executor.InvokeOnUiThreadAsync(() =>
+                {
+                    var doc = RhinoDoc.ActiveDoc ?? throw new InvalidOperationException("No active Rhino document.");
+                    return JsonSerializer.Serialize(new { target = Target(doc), name = doc.Name,
+                        units = doc.ModelUnitSystem.ToString(), tolerance = doc.ModelAbsoluteTolerance });
+                });
+
+            if (string.IsNullOrEmpty(request.Target) || request.TimeoutMs < 1 || request.TimeoutMs > 600000)
+                throw new InvalidOperationException("Bind a document first. Update the Go server and tool.");
+            var id = request.RequestId;
+            var clock = Stopwatch.StartNew();
+            _tasks.Enqueue(id);
+            try
             {
-                case "run_command":
-                    return await Executor.RunAsync(GetString(request.Params, "command"));
-
-                case "run_script":
-                    return await Executor.RunScriptAsync(
-                        GetString(request.Params, "code"),
-                        GetString(request.Params, "lang", "python"));
-
-                case "capture":
-                    var width = GetInteger(request.Params, "width", 1920);
-                    var height = GetInteger(request.Params, "height", 1080);
-                    if ((long)width * height > MaxCapturePixels)
-                        throw new ArgumentOutOfRangeException("width", $"Capture is limited to {MaxCapturePixels} pixels.");
-                    return await Executor.InvokeOnUiThreadAsync(() => CaptureTool.Go(width, height));
-
-                default:
-                    throw new ArgumentException($"Unknown action: {request.Action}");
+                await _operationGate.WaitAsync(shutdown);
+                try
+                {
+                    var value = await Executor.InvokeOnUiThreadAsync(() =>
+                    {
+                        _tasks.Start(id, shutdown.IsCancellationRequested || clock.ElapsedMilliseconds >= request.TimeoutMs);
+                        var doc = RhinoDoc.ActiveDoc;
+                        if (doc == null || Target(doc) != request.Target)
+                            throw new InvalidOperationException("Rhino instance, document, units or tolerance changed. Inspect and reconnect.");
+                        var args = request.Params;
+                        if (request.Action == "check_fit") return FitCheck.Check(doc, args);
+                        if (request.Action == "verify_assembly")
+                        {
+                            var model = GetString(args, "model");
+                            return AssemblyCheck.Verify(args["expected"].Deserialize<Dictionary<string, int>>(),
+                                doc.Objects.Where(o => o.Attributes.GetUserString("model_id") == model)
+                                    .Select(o => (o.Attributes.GetUserString("part_id"),
+                                        o.Attributes.GetUserString("instance_id"), o.Geometry.IsValid)));
+                        }
+                        if (request.Action == "inspect")
+                            return Executor.Inspect(doc, GetString(args, "part", ""),
+                                args.TryGetValue("selected", out var flag) && flag.GetBoolean(), GetInteger(args, "offset", 0));
+                        if (request.Action == "capture")
+                            return CaptureTool.Go(GetInteger(args, "width", 1200), GetInteger(args, "height", 900));
+                        if (request.Action != "run_command" && request.Action != "run_script" && request.Action != "run_parametric")
+                            throw new ArgumentException("Unknown action.");
+                        var undo = doc.BeginUndoRecord("Rhino MCP " + id);
+                        try
+                        {
+                            var output = request.Action == "run_command" ? Executor.Run(GetString(args, "command"))
+                                : Executor.RunScript(doc, GetString(args, "code"), GetString(args, "lang", "python"),
+                                    request.Action == "run_parametric" ? args["parameters"].GetRawText() : "{}");
+                            if (RhinoDoc.ActiveDoc == null || Target(RhinoDoc.ActiveDoc) != request.Target)
+                                throw new InvalidOperationException("Document changed during execution. Inspect before retrying.");
+                            return output;
+                        }
+                        finally { if (undo != 0) doc.EndUndoRecord(undo); }
+                    });
+                    _tasks.Finish(id, "completed");
+                    return value;
+                }
+                finally { _operationGate.Release(); }
             }
+            catch { _tasks.Finish(id, "failed"); throw; }
         }
 
         private bool IsAuthorized(string authorization)
@@ -831,6 +868,12 @@ namespace RhinoMcpPlugin
         private sealed class Req
         {
             public Req() { }
+            [JsonPropertyName("target")]
+            public string Target { get; set; }
+            [JsonPropertyName("requestId")]
+            public string RequestId { get; set; }
+            [JsonPropertyName("timeoutMs")]
+            public int TimeoutMs { get; set; }
 
             [JsonPropertyName("action")]
             public string Action { get; set; }

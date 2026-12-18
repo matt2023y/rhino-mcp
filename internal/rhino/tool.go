@@ -1,7 +1,6 @@
 package rhino
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -43,7 +42,7 @@ func RunTool(args []string) error {
 		}
 		var candidates []map[string]interface{}
 		for _, ep := range cfg.Endpoints {
-			candidates = append(candidates, map[string]interface{}{"host": ep.Host, "port": ep.Port, "file": ep.Source})
+			candidates = append(candidates, map[string]interface{}{"host": ep.Host, "port": ep.Port, "file": ep.Source, "pid": ep.ProcessID})
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]interface{}{"source": cfg.Source, "endpoints": candidates, "requestTimeoutMs": cfg.Timeout.Milliseconds(), "logs": logsDir(root)})
 
@@ -109,7 +108,7 @@ func runReplay(root string, argv []string) (runErr error) {
 		var out []map[string]string
 		for _, s := range plan {
 			e := s.Request
-			out = append(out, map[string]string{"id": e.ID, "label": e.Label, "tool": e.Tool, "kind": e.Kind})
+			out = append(out, map[string]string{"id": e.ID, "label": e.Label, "tool": e.Tool, "kind": e.Kind, "part": e.Part, "stage": e.Stage})
 		}
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
@@ -131,6 +130,23 @@ func runReplay(root string, argv []string) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("cannot save replay receipt: %w", err))
 		}
 	}()
+	cfg, err := currentSettings(root)
+	var bound binding
+	if err == nil {
+		err = bound.connect(cfg)
+	}
+	if err != nil {
+		receipt["status"] = "config-error"
+		return err
+	}
+	receipt["document"] = bound.doc
+	for _, s := range plan {
+		e := s.Request
+		if e.Units != "" && (e.Units != bound.doc.Units || e.Tolerance != bound.doc.Tolerance) {
+			receipt["status"] = "environment-error"
+			return fmt.Errorf("units or tolerance mismatch at %s", e.ID)
+		}
+	}
 	for i, s := range plan {
 		if i > 0 {
 			time.Sleep(delay)
@@ -139,19 +155,23 @@ func runReplay(root string, argv []string) (runErr error) {
 		fmt.Fprintf(os.Stderr, "[%d/%d] %s %s\n", i+1, len(plan), e.ID, e.Label)
 
 		receipt["lastStep"] = e.ID
-		cfg, err := currentSettings(root)
-		if err != nil {
-			receipt["status"] = "config-error"
-			return err
-		}
 		request, err := prepareTool(e.Tool, e.Arguments)
 		if err != nil {
 			receipt["status"] = "error"
 			return err
 		}
-		value, err := pluginCall(context.Background(), cfg, request)
+		requestID := newID()
+		receipt["requestId"] = requestID
+		if err := saveReceipt(); err != nil {
+			return err
+		}
+		value, err := bound.call(request, requestID)
 		if err != nil {
 			receipt["status"] = "error"
+			var artifactErr *captureError
+			if errors.As(err, &artifactErr) {
+				receipt["status"] = "artifact-error"
+			}
 			var uncertain *uncertainError
 			if errors.As(err, &uncertain) {
 				receipt["status"] = "uncertain"

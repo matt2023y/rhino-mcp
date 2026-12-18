@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
+	"math"
 )
 
 // Decode before publishing an artifact: a PNG signature alone also accepts
@@ -35,4 +37,39 @@ func decodeCapture(encoded string) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("capture PNG is fully transparent; check that the Rhino viewport can render")
+}
+
+type captureError struct{ error }
+
+// Rhino supplies its native screen PNG. Keep the physical aspect ratio and
+// pad the requested canvas, independent of platform drawing libraries.
+func fitCapture(encoded string, w, h int) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", &captureError{errors.New("invalid capture base64")}
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
+		return "", &captureError{errors.New("invalid or oversized native PNG")}
+	}
+	if cfg.Width == w && cfg.Height == h {
+		return encoded, nil
+	}
+	src, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return "", &captureError{err}
+	}
+	scale := math.Min(float64(w)/float64(cfg.Width), float64(h)/float64(cfg.Height))
+	dw, dh := max(1, int(math.Round(float64(cfg.Width)*scale))), max(1, int(math.Round(float64(cfg.Height)*scale)))
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			dst.Set((w-dw)/2+x, (h-dh)/2+y, src.At((2*x+1)*cfg.Width/(2*dw), (2*y+1)*cfg.Height/(2*dh)))
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return "", &captureError{err}
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }

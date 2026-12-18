@@ -1,6 +1,6 @@
 # Rhino 8 插件
 
-源码从本项目原 Plugin 整理而来，保留 HTTP /mcp、Bearer token、UI 线程串行执行和视口截图。
+源码从本项目原 Plugin 整理而来，保留 HTTP /mcp/v2、Bearer token、UI 线程串行执行和视口截图。
 
 - 构建：在 src 执行 `make plugin` 或 `dotnet build plugin/RhinoMcpPlugin.csproj -c Release`。
 - 配置测试：`make plugin-test`，无需安装 Rhino。
@@ -9,11 +9,11 @@
 - 启动：用户 `.rhino-mcp/config.json` → 已退出实例的旧端点 → 生成端口/token。缺少或无法读取 `config.json` 时自动走兜底，不阻止插件加载；首次结果持久化，当前进程单独发布发现文件。
 - 已有端口冲突时，临时端口使用新 token，原持久配置保留。关闭时清理进程文件，不删除 config.json。
 
-配置实现位于 EndpointConfiguration.cs；全套使用及配置细节见上级 README。
+默认只监听回环地址。可信局域网直连需在 config.json 中显式设置 allowLan 为 true 后重启。配置实现位于 EndpointConfiguration.cs；全套使用及配置细节见上级 README。
 
 ## Yak 打包
 
-在 `src` 目录执行 `make package-plugin`，使用根目录的 `yak` 打包现有 Release `.rhp` 和 `.deps.json`，输出到 `dist/yak/`。需要先重新编译时执行 `make plugin`。插件程序集版本在构建时自动生成，格式为 `yyyy.M.d.Hmm`；`plugin/manifest.yml` 的版本由 Yak 从程序集自动读取，作者字段沿用程序集的 Company 名称。
+在 `src` 目录执行 `make package-plugin`，使用根目录的 `yak` 重新编译并打包 Release `.rhp` 和 `.deps.json`，输出到 `dist/yak/`。插件程序集版本在构建时自动生成，格式为 `yyyy.M.d.Hmm`；`plugin/manifest.yml` 的版本由 Yak 从程序集自动读取，作者字段沿用程序集的 Company 名称。
 
 `make package-windows`、`make package-macos` 和 `make package` 会自动执行 Yak 打包，将本次生成的 `.yak` 放入对应 skill 文件夹和 ZIP 的 `bin/` 下。`.build/yak-package/` 只保存本次生成的安装包，历史版本不会混入 skill 压缩包。
 

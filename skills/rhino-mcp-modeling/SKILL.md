@@ -1,6 +1,6 @@
 ---
 name: rhino-mcp-modeling
-description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP server 在 Windows 或 macOS Rhino 8 中逐步建模、修改、检查和重放几何操作。
+description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP server 在 Windows 或 macOS Rhino 8 中分析组件、规划 BOM、分件建模、装配、检查和重放几何操作。
 ---
 
 # Rhino 建模
@@ -15,6 +15,51 @@ description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP ser
 - 在薄壁、承力连接或姿态变化后，检查孔槽配合、实体干涉、脚垫接触及必要运动位置。功能打印可注明 PETG 假设，保留合理根部过渡和连续受力截面；几何通过不等于强度、全行程或实物验证。
 - `script` 用于 Python/RhinoCommon 建模；`exec` 仅用于完整非交互宏；`capture` 只在有具体视觉问题时使用。全黑截图不作验证证据，不能假设 Python `print` 会随 MCP 返回，数值检查用断言。
 - 失败或超时后先检查现场，再修正；不盲目重复动作。操作说明和尺寸变化同步写入任务 Markdown。
+
+### 多组件产品先拆解，再分件建模和装配
+
+简单单件可省略 BOM。多组件产品在首次修改几何前完成以下规划。修改已有产品先用 `inspect` 和 `plan` 读取现场与原计划，保留已有编号。用户已确定的设计决策直接沿用；影响拆件、固定、运动或制造且无法从资料判断的选项，先与用户确认。
+
+1. **分析构成**。根据参考图、规格书、现有模型和制造要求列出组件树。区分自制件、采购件、标准件、参考体和零件自身特征。孔和一体成型的安装柱属于母件，独立螺钉单列。记录数量、材料、尺寸来源和未确认假设。缺少实测尺寸的采购件用占位体并标记。
+2. **确定接口**。定义原点、方向、单位、基准面、装配轴、分件面、共同孔位、间隙、运动范围、装入顺序和工具空间。把尺寸、接口表、假设和阶段检查结果写入任务 Markdown。先调用 `plan` 保存有序 BOM，第一个零件是基准件，后续每件用 `base` 指向前面的一件，`fit` 写明配合方式和验证标准。额外配合关系写入接口表。
+3. **布局 layout**。建立骨架、外形包络和所有组件占位，先查整体比例、空间、运动和装配路径。将参考、骨架、占位与成品分层，辅助物不写成品标签。
+4. **分件 shape / fit**。先完成各件主形，再做壁厚、安装孔和配合面。每次只改一个零件或特征。按组件和零件编号分图层，重复件优先 Block 实例。修改尺寸时从共同基准重建受影响零件和依赖它们的接口，保留稳定编号。
+5. **装配 assembly**。先局部试装，再按基准装配整机。用可重放的绝对变换定位；检查轴线、接触、间隙、干涉和运动极限。保持零件可单独编辑，装配不执行整体布尔合并。爆炸图另存姿态，恢复装配位置后再验证。
+6. **细节 detail / 验证 verify**。装配通过后再补圆角、倒角、纹理。用 `verify_assembly` 核对实例数量与几何有效性，再用 Python 断言检查关键尺寸、公差、闭合、实体相交和必要运动位置。交付时列出已验证结果、假设与未验证项，不能将 BOM 核对当作装配可行性证明。
+
+保存计划的工具参数示例：
+
+```json
+{"model":"case01","datum":"mm，底面中心为原点，+Z 向上","parts":[{"id":"P001","name":"壳体","quantity":1},{"id":"P002","name":"上盖","quantity":1,"base":"P001","fit":"止口定位，按接口表检查周向间隙"}]}
+```
+
+只传 `{"model":"case01"}` 读取计划。计划在 `models-logs/case01.jsonl.plan.json`。更新时提交完整清单，不能移除已有日志引用的零件。编号使用字母或数字开头，其余只用英文字母、数字、下划线、短横线，最多 100 字符。
+
+- 每个成品实例使用一个顶层 Rhino 对象或 Block 实例。在对象属性写 UserText `model_id=case01`、`part_id=P002`、`instance_id=P002-001`。多实体零件用一个 Block 包装，标签写在实例上。替换对象时保留标签。辅助体不写 `model_id`。
+- 计划模型的修改写 `journal.model`、`part`、`stage`，整体 layout / assembly 可省略 part。步骤依赖用 `dependsOn` 填此前返回的真实步骤 ID，不能填零件编号。替换上游步骤后重新建立依赖步骤，不能跳过失效依赖。示例：
+
+```json
+{"model":"case01","part":"P002","stage":"fit","label":"按壳体止口生成上盖","kind":"model","dependsOn":["实际前置步骤ID"]}
+```
+
+- `inspect` 接收可选 `part`、`selected`、`offset`，每页 100 个对象，`more=true` 时继续翻页。核对文档、单位和容差后再修改。Python 用 `import json` 和 `mcp_result = json.dumps(data)` 返回结构化结果，最长 262144 字符。不要依赖 print。
+- `verify_assembly` 传 `{"journal":{"model":"case01","label":"核对整机清单"}}`，按模型标签检查缺件、未知件、重复实例和无效几何，日志保存当次预期数量。未标记对象不参与核对。失败后修复并重查，明确替代失效检查。
+- 超时用 `task_status` 传 `{"id":"请求ID"}` 查询，`task_cancel` 只能取消插件排队中的请求。running 不可强行中断。completed 仍需检查几何。失败时保留现场，先确认撤销记录归属，不能盲目 Undo。
+
+### 配合检查与参数化局部修改
+
+先用 `inspect` 核对文档、对象名和实例标签，针对安装接口逐对调用 `check_fit`。只传 first、second、journal 时检查实体穿透。下例同时检查第二个实例在世界 Z 轴正向相对于第一个实例的包围盒间距，示例数值仅用于说明，实际用设计值和当前文档单位。
+
+```json
+{"first":"P001-001","second":"P002-001","axis":"z","mode":"gap","expected":0.3,"tolerance":0.05,"journal":{"model":"case01","label":"检查上下盖间距与实体穿透"}}
+```
+
+- `gap` 为第二个包围盒的最小坐标减第一个的最大坐标，`center` 为第二个中心坐标减第一个。axis 可取 x/y/z。四个测量字段成组提供。包围盒间距不能代替曲面最短距离、孔轴同心度或装配运动检查。
+- 支持闭合 Brep、实体挤出及由它们组成的 Block。仅在几何副本上计算。报告的 summedIntersectionVolume 是各实体对相交体积之和，单位为文档长度单位的三次方。体积大于零或尺寸超差会令检查失败。开放曲面、不支持的几何或布尔失败应报告无法确认，不能算通过。
+- 需要反复修改的零件使用 `script.parameters` 传非空数值字典，例如 `{"width":60,"wall":2.5}`。Python 中用 `import json` 和 `p = json.loads(mcp_params_json)` 取值。先检查参数范围，按固定基准构造并验证新几何，再按唯一对象名替换或首次创建。保留实例标签。只为可独立重复执行的单件 Python 脚本登记参数，填写 journal.model、part 和 stage。记录返回的步骤 ID。
+- 修改前先绑定原文档。调用 `rebuild` 预览，参数如 `{"model":"case01","step":"实际步骤ID","parameters":{"wall":3}}`。预览不会执行 Rhino 代码。核对 code、before、after、reviewParts、reviewSteps，确认只影响预期几何。存在未授权改动或可疑脚本时停止。
+- 确认变更属于用户要求后，原样提交相同参数并增加 `applyDigest`，值取预览的 digest。计划、参数或日志变化后重新预览。摘要不检测人工改动的几何，脚本自身必须检查基准。执行只重跑指定脚本，成功后替代原步骤。涉及其他零件的调整逐件处理，不能批量重放任意脚本。
+- 复查受影响的接口，重做依赖旧步骤的修改与检查，在新步骤中用 replaces 指明对应旧 ID。装配与配合检查自动依赖当时的有效参数化步骤。最后运行 replay --dry-run，确认无失效依赖后交付。脚本运行失败或状态未知时先检查现场。
 
 ## 2. 安装、配置与调用
 
@@ -39,10 +84,8 @@ description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP ser
 4. 收齐两个目录后，从当前 skill `bin/` 解析 `.yak` 的实际文件名，用用户提供的路径拼出完整 PowerShell 命令：`& "<Rhino安装目录>\System\Yak.exe" install "<Yak放置目录>\<实际Yak文件名>"`。命令中不得保留“实际路径”等占位符；路径必须加引号。给出复制 `.yak` 的来源绝对路径及最终命令，然后只询问命令执行后是否显示安装成功。
 5. 安装成功后只询问“Rhino 是否已经完全退出并重启？”。用户确认前不继续读取配置。Rhino 需要 8.19 或更新版本。
 6. 同一台电脑且已重启：不要让用户复制配置。自行运行 `bin/rhino-tool config`，读取用户目录 `.rhino-mcp/plugin-port-*.json` 或 `.rhino-mcp/config.json`，随后用带 token 的 `/health` 检查连接；输出中不得显示 token。
-7. 不同电脑且已重启：给出 Rhino 所在 Windows 电脑的配置路径 `%USERPROFILE%\.rhino-mcp\config.json`（通常为 `C:\Users\<Windows用户名>\.rhino-mcp\config.json`），这一轮只请用户复制并粘贴该文件的完整 JSON。收到后校验它只需包含合法的 `port` 和至少 32 字符的 `token`，不得回显 token。下一轮再单独询问 Rhino Windows 电脑的 IP 地址或主机名。
-8. 收齐远程配置和地址后，在本 skill 根目录写入 `.env`：`RHINO_HOST` 使用用户提供的地址，`RHINO_PORT` 和 `RHINO_TOKEN` 使用用户粘贴的配置。收紧文件权限并运行 `bin/rhino-tool config` 与 `/health` 验证。若 MCP server 所在电脑已有 `.rhino-mcp/plugin-port-*.json` 或 `config.json`，它们会优先于 `.env`；先说明冲突，再单独询问是否将本地配置改名停用，不要静默删除。
-
-`config.json` 不接受远程地址；其中的 `addresses` 即使存在也会被忽略。`addresses` 只会出现在插件生成的活动端点文件中。远程主机必须通过 skill 根目录 `.env` 的 `RHINO_HOST` 设置。
+7. 不同电脑时默认仅监听回环。优先使用受保护的隧道。确实需要局域网直连时，说明 HTTP 未加密，仅在可信网络使用。用户选择直连后，在 Rhino 主机用户目录 `.rhino-mcp/config.json` 中保留 port、token，加入 `"allowLan":true` 后重启 Rhino。允许的远端来源为 10.x.x.x 和 192.168.x.x。
+8. 引导用户在客户端本机通过受保护方式将地址、端口和 token 写入 skill 根目录 `.env`，参照 `.env.example`。不要在对话中请求或显示 token。设置 MCP 进程环境变量 `RHINO_CONNECTION=remote`，并以相同环境调用工具验证配置和健康状态。不要改名或删除本地配置。
 
 Windows 包为 x64；macOS 程序为 ARM64，仅支持 Apple Silicon。插件为 AnyCPU，以 `.yak` 安装包交付。安装命令如下，将包路径替换为 `bin/` 中解析出的绝对路径：
 
@@ -70,11 +113,13 @@ macOS 配置示例（将用户名和目录替换为实际绝对路径，JSON 中
 {"command":"/Users/you/Skills/rhino-mcp-modeling/bin/rhino-mcp-server","args":[]}
 ```
 
-server 和 tool 的连接顺序：先用户目录 `.rhino-mcp/plugin-port-*.json`（活动实例，最新优先），其次同目录 `config.json`（持久化 port/token），均不存在时再读交付根目录 `.env`。用户目录在 Windows 为 `%USERPROFILE%`，macOS 为 `$HOME`。本地配置固定连接 127.0.0.1；进程连接环境变量不覆盖此顺序。损坏或失联的本地配置不能自动切换到远端。
+默认 auto 的配置读取顺序为先用户目录 `.rhino-mcp/plugin-port-*.json`（实例候选），其次同目录 `config.json`（持久化 port/token），均不存在时再读交付根目录 `.env`。用户目录在 Windows 为 `%USERPROFILE%`，macOS 为 `$HOME`。本地配置固定连接 127.0.0.1；可设进程环境变量 RHINO_CONNECTION=local 只读本地，或 remote 只读 .env。损坏或失联的本地配置不能自动切换到远端。
 
 插件启动只使用 `config.json`；没有或无法读取时可迁移已退出实例的端点配置，都没有则生成端口和随机 token。首次启动将最终配置持久化，并发布当前实例端点。端口冲突时使用临时端口/新 token，不覆盖已有持久配置；正常退出删除实例文件，保留 `config.json`。修改持久配置后重启 Rhino。
 
 插件配置使用用户目录 `.rhino-mcp/config.json` 中的 `port` 和至少 32 字符的 `token`；缺少或无效时由插件自动生成兜底配置。Windows 用 `& '<skill绝对路径>\bin\rhino-tool.exe' config`，macOS 用 `'<skill绝对路径>/bin/rhino-tool' config` 查看命中路径，不显示 token。
+
+新版插件和 Go 程序必须配套更新。多实例先用 `rhino-tool config` 查 pid，设置进程环境变量 `RHINO_INSTANCE_PID` 后启动 server 或 replay。会话固定绑定实例、文档、单位和容差。需要切换时先确认目标并重新启动 MCP 会话。
 
 通过已注册的 `script` 工具直接发送代码，`journal` 字段指定模型、步骤说明与类型。例如工具参数：
 
@@ -86,7 +131,7 @@ server 和 tool 的连接顺序：先用户目录 `.rhino-mcp/plugin-port-*.json
 }
 ```
 
-三个工具均支持 `journal`；`kind` 为 `model/check/view`，可补充 `note` 和 `replaces`。不传时生成会话日志。旧客户端的 `_meta["rhino-mcp/journal"]` 仍兼容，两种方式不要同时传。服务端先持久化 request 再执行，随后记录结果；无需另写记录脚本或重复调用。
+script、exec、inspect、capture、check_fit 和 verify_assembly 支持 `journal`；`kind` 为 `model/check/view`，可补充 `note` 和 `replaces`。不传时生成会话日志。旧客户端的 `_meta["rhino-mcp/journal"]` 仍兼容，两种方式不要同时传。服务端先持久化 request 再执行，随后记录结果；无需另写记录脚本或重复调用。
 
 本 skill 的 `scripts/inspect.py` 可读取后作为 `script.code` 发送，不要把本机文件路径误当成 Rhino 主机路径。
 

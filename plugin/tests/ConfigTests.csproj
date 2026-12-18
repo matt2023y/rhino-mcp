@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../EndpointConfiguration.cs" Link="EndpointConfiguration.cs" />
+    <Compile Include="../TaskRegistry.cs" Link="TaskRegistry.cs" />
+    <Compile Include="../AssemblyCheck.cs" Link="AssemblyCheck.cs" />
+    <Compile Include="../FitMath.cs" Link="FitMath.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

@@ -1,9 +1,6 @@
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using Rhino;
-using Rhino.Display;
 
 namespace RhinoMcpPlugin.Capture
 {
@@ -38,34 +35,17 @@ namespace RhinoMcpPlugin.Capture
             // as the working interactive command, including the active
             // display mode's background transparency and grid settings.
             var command = $"-_ScreenCaptureToFile \"{path}\" _Enter";
-            if (!RhinoApp.RunScript(command, false))
-                throw new InvalidOperationException("Rhino rejected ScreenCaptureToFile.");
-            if (!File.Exists(path) || new FileInfo(path).Length == 0)
-                throw new InvalidOperationException("Rhino did not create a viewport capture.");
-
             try
             {
-                string encoded;
-                using (var source = new Bitmap(path))
-                using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
-                {
-                    using (var graphics = Graphics.FromImage(bitmap))
-                    {
-                        graphics.Clear(Color.Transparent);
-                        graphics.DrawImage(source, new Rectangle(0, 0, width, height));
-                    }
-
-                    using var stream = new MemoryStream();
-                    bitmap.Save(stream, ImageFormat.Png);
-                    encoded = Convert.ToBase64String(stream.ToArray());
-                }
-
-                return encoded;
+                if (!RhinoApp.RunScript(command, false))
+                    throw new InvalidOperationException("Rhino rejected ScreenCaptureToFile.");
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length == 0 || info.Length > 80 * 1024 * 1024)
+                    throw new InvalidOperationException("Missing, empty or oversized viewport capture.");
+                return Convert.ToBase64String(File.ReadAllBytes(path));
             }
             finally
             {
-                // The source bitmap is disposed before deleting the file so
-                // Windows does not keep the temporary capture locked.
                 try { File.Delete(path); } catch { }
             }
         }

@@ -7,10 +7,10 @@ MACOS_BIN_DIR ?= .build/macos
 YAK ?= $(CURDIR)/yak
 YAK_PLATFORM ?= any
 YAK_DOTNET_ROOT ?= $(if $(DOTNET_ROOT),$(DOTNET_ROOT),$(shell $(DOTNET) --list-runtimes 2>/dev/null | sed -n 's|^Microsoft.NETCore.App 8\.[^[]*\[\(.*\)/shared/Microsoft.NETCore.App\]$$|\1|p' | head -n 1))
-.PHONY: help build build-windows build-macos compress-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
+.PHONY: check-packages test-race help build build-windows build-macos compress-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
 
 help:
-	@echo "build / build-windows (UPX); build-macos (macOS arm64 + APFS compression); compress-macos MACOS_BIN_DIR=/path/to/bin; package: both platforms; package-windows; package-macos; package-plugin: existing RHP to Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; check: tests, vet and plugin build; plugin; plugin-test; config; server"
+	@echo "build / build-windows (UPX); build-macos (macOS arm64 + APFS compression); compress-macos MACOS_BIN_DIR=/path/to/bin; package: both platforms; check-packages: verify current ZIPs; package-windows; package-macos; package-plugin: rebuild RHP and Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; test-race; check: tests, vet and plugin build; plugin; plugin-test; config; server"
 
 build: build-windows build-macos plugin
 
@@ -52,6 +52,9 @@ compress-macos:
 test:
 	go test ./...
 
+test-race:
+	go test -race ./...
+
 check: test plugin-test plugin
 	go vet ./...
 
@@ -82,10 +85,10 @@ package-plugin: plugin
 
 package:  package-plugin package-windows package-macos
 
-package-windows: build-windows
+package-windows: build-windows package-plugin
 	$(MAKE) package-assemble-windows
 
-package-macos: build-macos
+package-macos: build-macos package-plugin
 	$(MAKE) package-assemble-macos
 
 # Explicit file list: never copy local credentials, model logs or caches.
@@ -133,3 +136,23 @@ package-assemble-windows package-assemble-macos:
 	mv -f "$$stage/$$archive" "$$dist/$$archive"; \
 	echo "Skill: dist/$$platform/$$skill"; \
 	echo "ZIP:   dist/$$platform/$$archive"
+
+# Validate published archives without connecting to Rhino or extracting user data.
+check-packages:
+	@set -eu; \
+	set -- .build/yak-package/*.yak; \
+	test "$$#" -eq 1 && test -f "$$1" || { echo "Run make package first" >&2; exit 1; }; \
+	yak="$$1"; skill=rhino-mcp-modeling; \
+	for target in windows-amd64 macos-arm64; do \
+		platform=$${target%-*}; zip="dist/$$platform/$$skill-$$target.zip"; \
+		unzip -tq "$$zip"; \
+		test "$$(unzip -Z1 "$$zip" | wc -l)" -eq 7; \
+		for file in SKILL.md scripts/inspect.py; do \
+			unzip -p "$$zip" "$$skill/$$file" | cmp - "skills/$$skill/$$file"; \
+		done; \
+		unzip -p "$$zip" "$$skill/bin/$${yak##*/}" | cmp - "$$yak"; \
+		ext=""; if test "$$platform" = windows; then ext=.exe; fi; \
+		for name in rhino-mcp-server rhino-tool; do \
+			unzip -p "$$zip" "$$skill/bin/$$name$$ext" | cmp - ".build/$$platform/$$name$$ext"; \
+		done; \
+	done

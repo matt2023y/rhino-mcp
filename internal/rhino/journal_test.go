@@ -1,8 +1,10 @@
 package rhino
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -101,7 +103,7 @@ func testSettings(t *testing.T, server *httptest.Server) settings {
 }
 func TestRetryOnlyKnownUnavailableResponses(t *testing.T) {
 	var count atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if count.Add(1) == 1 {
 			w.WriteHeader(503)
 			return
@@ -122,7 +124,7 @@ func TestTimeoutRecordsUncertainWithoutRetry(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	var count atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
 		time.Sleep(100 * time.Millisecond)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": "OK"})
@@ -147,7 +149,7 @@ func TestTimeoutRecordsUncertainWithoutRetry(t *testing.T) {
 func TestScriptErrorNoRetryAndRedaction(t *testing.T) {
 	var count atomic.Int32
 	token := strings.Repeat("t", 32)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "failed with " + token})
 	}))
@@ -192,4 +194,18 @@ func TestTokenCannotEnterRequestJournal(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "skills", "rhino-mcp-modeling", "models-logs", "demo.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("token request was journaled")
 	}
+}
+
+func mockPlugin(handler http.Handler) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		var req rhinoRequest
+		json.Unmarshal(data, &req)
+		if req.Action == "bind" {
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": `{"target":"fixture","units":"Millimeters","tolerance":0.01}`})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		handler.ServeHTTP(w, r)
+	}))
 }

@@ -9,6 +9,9 @@ namespace RhinoMcpPlugin
     // Has no Rhino dependency so startup configuration can be tested separately.
     internal sealed class EndpointConfiguration
     {
+        [JsonPropertyName("allowLan")]
+        public bool AllowLan { get; set; }
+
         [JsonPropertyName("port")]
         public int Port { get; set; }
         [JsonPropertyName("token")]

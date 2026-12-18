@@ -95,6 +95,13 @@ func checkRoot(root string) (string, error) {
 func loadSettings(root, home string) (settings, error) {
 	cfg := settings{Timeout: 120 * time.Second}
 	directory := filepath.Join(home, ".rhino-mcp")
+	switch os.Getenv("RHINO_CONNECTION") {
+	case "remote":
+		return envSettings(root, cfg)
+	case "", "auto", "local":
+	default:
+		return cfg, errors.New("RHINO_CONNECTION must be auto, local or remote")
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil && !os.IsNotExist(err) {
 		return cfg, err
@@ -142,6 +149,12 @@ func loadSettings(root, home string) (settings, error) {
 	if found > 0 {
 		return cfg, errors.New("local Rhino endpoint files exist but are invalid; restart Rhino to refresh them (no .env fallback)")
 	}
+	if os.Getenv("RHINO_CONNECTION") == "local" {
+		return cfg, errors.New("no local Rhino configuration")
+	}
+	return envSettings(root, cfg)
+}
+func envSettings(root string, cfg settings) (settings, error) {
 	path := filepath.Join(root, ".env")
 	values, err := readEnv(path)
 	if err != nil {

@@ -14,8 +14,11 @@ import (
 )
 
 type rhinoRequest struct {
-	Action string                 `json:"action"`
-	Params map[string]interface{} `json:"params"`
+	Target    string                 `json:"target,omitempty"`
+	ID        string                 `json:"requestId,omitempty"`
+	TimeoutMS int64                  `json:"timeoutMs,omitempty"`
+	Action    string                 `json:"action"`
+	Params    map[string]interface{} `json:"params"`
 }
 type uncertainError struct{ err error }
 
@@ -27,7 +30,7 @@ const (
 func readPluginResponse(body io.Reader, limit int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, limit+1))
 	if err != nil {
-		return nil, errors.New("response body interrupted")
+		return nil, fmt.Errorf("response body interrupted: %w", err)
 	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("Rhino response exceeds %d-byte limit", limit)
@@ -44,6 +47,9 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 	if err != nil {
 		return "", err
 	}
+	if len(body) > 2<<20 {
+		return "", errors.New("serialized request exceeds plugin limit of 2 MiB")
+	}
 	client := &http.Client{Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -55,7 +61,7 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 			}
 		}
 		for _, ep := range cfg.Endpoints {
-			url := "http://" + net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port)) + "/mcp"
+			url := "http://" + net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port)) + "/mcp/v2"
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 			if err != nil {
 				return "", err
@@ -81,7 +87,9 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 				return "", &uncertainError{readErr}
 			}
 			switch res.StatusCode {
-			case 401, 404, 503:
+			case 404:
+				return "", errors.New("plugin protocol v2 unavailable; update Rhino plugin")
+			case 401, 503:
 				last = fmt.Errorf("Rhino endpoint unavailable (HTTP %d)", res.StatusCode)
 				continue
 			}

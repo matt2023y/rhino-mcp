@@ -1,62 +1,68 @@
 using System;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Rhino;
+using Rhino.Geometry;
 
 namespace RhinoMcpPlugin.Exec
 {
     public static class Executor
     {
-        public static Task<string> RunAsync(string command)
+        // Called only inside the plugin's document-checked UI callback.
+        public static string Run(string command)
         {
-            if (string.IsNullOrWhiteSpace(command))
-                throw new ArgumentException("Rhino command cannot be empty.", nameof(command));
-
-            return InvokeOnUiThreadAsync(() =>
-            {
-                if (!RhinoApp.RunScript(command, false))
-                    throw new InvalidOperationException("Rhino rejected the command.");
-                return "OK";
-            });
+            if (string.IsNullOrWhiteSpace(command) || !RhinoApp.RunScript(command, false))
+                throw new InvalidOperationException("Rhino rejected the command.");
+            return "OK";
         }
 
-        public static Task<string> RunScriptAsync(string code, string language)
+        public static string RunScript(RhinoDoc doc, string code, string language, string parameters = "{}")
         {
             if (string.IsNullOrWhiteSpace(code))
                 throw new ArgumentException("Script code cannot be empty.", nameof(code));
+            if (language == "rhinoscript") return Run("_-RunScript (\n" + code + "\n)");
+            if (language != "python") throw new ArgumentException("Unsupported script language.");
 
-            switch ((language ?? "python").Trim().ToLowerInvariant())
+            var script = Rhino.Runtime.PythonScript.Create()
+                ?? throw new InvalidOperationException("Cannot create Python script context.");
+            script.SetupScriptContext(doc);
+            script.SetVariable("mcp_result", "");
+            script.SetVariable("mcp_params_json", parameters);
+            if (!script.ExecuteScript(code))
+                throw new InvalidOperationException("Rhino Python script execution failed. Inspect geometry before retrying.");
+            var result = script.GetVariable("mcp_result");
+            if (result is string text && text.Length == 0) return "OK";
+            if (result is not string json || json.Length > 262144)
+                throw new InvalidOperationException("Expected mcp_result = json.dumps(data), up to 262144 characters.");
+            using var parsed = JsonDocument.Parse(json);
+            return parsed.RootElement.GetRawText();
+        }
+
+        public static string Inspect(RhinoDoc doc, string part, bool selected, int offset)
+        {
+            var objects = (selected ? doc.Objects.GetSelectedObjects(false, false) : doc.Objects.AsEnumerable())
+                .Where(o => part == "" || o.Attributes.GetUserString("part_id") == part)
+                .Skip(offset).Take(101).ToArray();
+            var rows = objects.Take(100).Select(o =>
             {
-                case "python":
-                    return InvokeOnUiThreadAsync(() =>
-                    {
-                        var script = Rhino.Runtime.PythonScript.Create();
-                        if (script == null)
-                            throw new InvalidOperationException("Rhino could not create a Python script context.");
-
-                        var doc = RhinoDoc.ActiveDoc;
-                        if (doc == null)
-                            throw new InvalidOperationException("Python execution requires an active Rhino document.");
-
-                        script.SetupScriptContext(doc);
-                        if (!script.ExecuteScript(code))
-                            throw new InvalidOperationException("Rhino Python script execution failed.");
-
-                        return "OK";
-                    });
-
-                case "rhinoscript":
-                    return InvokeOnUiThreadAsync(() =>
-                    {
-                        // Rhino's macro syntax accepts inline VBScript between parentheses.
-                        var command = "_-RunScript (\n" + code + "\n)";
-                        if (!RhinoApp.RunScript(command, false))
-                            throw new InvalidOperationException("RhinoScript execution failed.");
-                        return "OK";
-                    });
-
-                default:
-                    throw new ArgumentException($"Unsupported script language: {language}", nameof(language));
-            }
+                var g = o.Geometry;
+                var box = g.GetBoundingBox(true);
+                bool? solid = g switch { Brep b => b.IsSolid, Mesh m => m.IsClosed,
+                    Extrusion e => e.IsSolid, _ => null };
+                return new {
+                    name = o.Attributes.Name, part = o.Attributes.GetUserString("part_id"),
+                    instance = o.Attributes.GetUserString("instance_id"),
+                    layer = doc.Layers[o.Attributes.LayerIndex]?.FullPath,
+                    type = g.ObjectType.ToString(), valid = g.IsValid, solid,
+                    selected = o.IsSelected(false) != 0,
+                    min = box.IsValid ? new[] {box.Min.X, box.Min.Y, box.Min.Z} : null,
+                    max = box.IsValid ? new[] {box.Max.X, box.Max.Y, box.Max.Z} : null,
+                    size = box.IsValid ? new[] {box.Diagonal.X, box.Diagonal.Y, box.Diagonal.Z} : null
+                };
+            });
+            return JsonSerializer.Serialize(new { name = doc.Name, units = doc.ModelUnitSystem.ToString(),
+                tolerance = doc.ModelAbsoluteTolerance, objects = rows, more = objects.Length > 100 });
         }
 
         public static Task<T> InvokeOnUiThreadAsync<T>(Func<T> action)
@@ -64,17 +70,10 @@ namespace RhinoMcpPlugin.Exec
             var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             RhinoApp.InvokeOnUiThread((Action)(() =>
             {
-                try
-                {
-                    completion.TrySetResult(action());
-                }
-                catch (Exception ex)
-                {
-                    completion.TrySetException(ex);
-                }
+                try { completion.TrySetResult(action()); }
+                catch (Exception ex) { completion.TrySetException(ex); }
             }));
             return completion.Task;
         }
     }
 }
-

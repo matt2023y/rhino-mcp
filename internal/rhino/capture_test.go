@@ -12,7 +12,7 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
-	"net/http/httptest"
+
 	"net/url"
 	"os"
 	"path/filepath"
@@ -95,7 +95,7 @@ func TestInvalidCaptureNeverReturnsImage(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			blank := base64.StdEncoding.EncodeToString(capturePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": blank})
 			}))
@@ -131,7 +131,7 @@ func TestIndependentReplayStopsOnBlankCapture(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	writeTestFile(t, filepath.Join(root, "skills", "rhino-mcp-modeling", "SKILL.md"), "fixture")
 	blank := base64.StdEncoding.EncodeToString(capturePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": blank})
 	}))
 	defer server.Close()

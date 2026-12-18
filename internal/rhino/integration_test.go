@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"image"
 	"net/http"
-	"net/http/httptest"
+
 	"net/url"
 	"os"
 	"os/exec"
@@ -64,7 +64,7 @@ func TestServerRecordAndIndependentToolReplay(t *testing.T) {
 	var count atomic.Int32
 	token := strings.Repeat("t", 32)
 	png := base64.StdEncoding.EncodeToString(capturePNG(t, image.NewGray(image.Rect(0, 0, 2, 2))))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := count.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("missing auth")
@@ -234,7 +234,7 @@ func TestReplayStopsAtFirstFailedOperation(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	writeTestFile(t, filepath.Join(root, "skills", "rhino-mcp-modeling", "SKILL.md"), "fixture")
 	var count atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "geometry assertion failed"})
 	}))
@@ -271,7 +271,7 @@ func TestReplayStopsAtFirstFailedOperation(t *testing.T) {
 func TestDirectMCPAutomaticallyRecordsSession(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	writeTestFile(t, filepath.Join(root, "skills", "rhino-mcp-modeling", "SKILL.md"), "fixture")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := mockPlugin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": "OK"})
 	}))
 	defer server.Close()

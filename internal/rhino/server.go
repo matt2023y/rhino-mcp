@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -27,15 +28,32 @@ func runServer(root string) error {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 65536), 32<<20)
 	encoder := json.NewEncoder(os.Stdout)
+	var mu sync.Mutex
+	var writeErr error
+	send := func(res rpcResponse) {
+		mu.Lock()
+		defer mu.Unlock()
+		if writeErr == nil {
+			writeErr = encoder.Encode(res)
+		}
+	}
+	// Preserve request order for modeling. Health and task controls bypass the queue.
+	jobs := make(chan func(), 8)
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		for job := range jobs {
+			job()
+		}
+	}()
 	for scanner.Scan() {
 		if len(scanner.Bytes()) == 0 {
 			continue
 		}
 		var req rpcRequest
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
-			if err := encoder.Encode(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: map[string]interface{}{"code": -32700, "message": "invalid JSON"}}); err != nil {
-				return err
-			}
+			send(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: map[string]interface{}{"code": -32700, "message": "invalid JSON"}})
 			continue
 		}
 		if len(req.ID) == 0 {
@@ -44,7 +62,7 @@ func runServer(root string) error {
 		res := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 		switch req.Method {
 		case "initialize":
-			res.Result = map[string]interface{}{"protocolVersion": "2024-11-05", "capabilities": map[string]interface{}{"tools": map[string]interface{}{}}, "serverInfo": map[string]string{"name": "rhino-mcp-server-go", "version": "1.0.0"}}
+			res.Result = map[string]interface{}{"protocolVersion": "2024-11-05", "capabilities": map[string]interface{}{"tools": map[string]interface{}{}}, "serverInfo": map[string]string{"name": "rhino-mcp-server-go", "version": "3.2.0"}}
 		case "ping":
 			res.Result = map[string]interface{}{}
 		case "tools/list":
@@ -61,16 +79,26 @@ func runServer(root string) error {
 			} else if raw := p.Meta["rhino-mcp/journal"]; len(raw) > 0 && json.Unmarshal(raw, &meta) != nil {
 				res.Result = resultError(errors.New("invalid journal metadata"))
 			} else {
-				res.Result = rt.invoke(p.Name, p.Arguments, meta)
+				job := func() { res.Result = rt.invoke(p.Name, p.Arguments, meta); send(res) }
+				if p.Name == "task_status" || p.Name == "task_cancel" {
+					job()
+					continue
+				}
+				select {
+				case jobs <- job:
+					continue
+				default:
+					res.Result = resultError(errors.New("modeling queue full"))
+				}
 			}
 		default:
 			res.Error = map[string]interface{}{"code": -32601, "message": "method not found"}
 		}
-		if err := encoder.Encode(res); err != nil {
-			return err
-		}
+		send(res)
 	}
-	return scanner.Err()
+	close(jobs)
+	workers.Wait()
+	return errors.Join(scanner.Err(), writeErr)
 }
 
 // RunServer serves MCP stdio without spawning any client process.

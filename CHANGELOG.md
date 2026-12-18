@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-18 — 3.2.0 配合检查和参数化重建
+
+- 新增 check_fit，按模型和两个实例编号做只读实体布尔相交，支持世界轴包围盒定向间距、中心偏移与公差判断。计算失败和尺寸不合格都会阻止重放。
+- 新增 script.parameters 和 rebuild。提供原脚本、参数差异、组件树和步骤依赖影响预览。执行前复核摘要和绑定文档，重建后写入替代记录，装配检查自动关联当前参数化步骤。
+- 保持局域网 HTTP 与 Bearer 认证。增加 make check-packages 核对双平台交付包。补充尺寸判定、参数变更、重建预览与重放测试。实际 Rhino 的 Block 变换、布尔计算和 Python 执行仍需在宿主验证。
+
+## 2026-12-18 — 组件规划、装配核对与文档绑定
+
+- Skill 增加产品拆解、骨架布局、分件试装、装配验证和变更流程。plan 保存有序 BOM；模型与实例使用对象属性区分。verify_assembly 将预期数量快照写入日志，核对成品标记、数量和几何有效性。配合、干涉和运动仍需针对具体设计检查。
+- 新增 inspect 分页查询、Python mcp_result JSON 输出、任务状态和排队取消。脚本和宏尝试建立独立撤销记录，未自动执行全局 Undo。截图改用 Go 等比缩放与透明留边，移除插件对 System.Drawing.Common 的直接依赖。
+- 插件与 Go 同步切换至 /mcp/v2，默认只监听本机。allowLan 显式启用局域网，HTTP 未加密。多实例使用 RHINO_INSTANCE_PID 选择，可用 RHINO_CONNECTION 指定 local、remote 或 auto。
+- 每个会话和每次独立重放绑定目标实例及文档，重放校验已有单位、容差与显式依赖。历史无环境字段的日志仍可读。修复空白标签污染日志，缓存最近模型的已校验步骤元数据，分离建模队列与控制请求。
+- make package-windows 和 make package-macos 均先构建当前插件。增加 make test-race、Go 模拟端点和插件逻辑测试。真实 Rhino 加载、撤销、视口截图与几何执行需要目标宿主验证。
+
 ## 2026-10-08 — 增加 Windows UPX 与 macOS 原生二进制压缩
 
 - `make build-windows` 和 `scripts/build.ps1` 在 Go 构建后使用 UPX 压缩 server 和 tool；Make 入口通过 `UPX` / `UPX_FLAGS` 配置，PowerShell 入口通过 `-UpxPath` / `-UpxArgs` 配置。
