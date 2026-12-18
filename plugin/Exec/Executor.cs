@@ -17,7 +17,7 @@ namespace RhinoMcpPlugin.Exec
             return "OK";
         }
 
-        public static string RunScript(RhinoDoc doc, string code, string language, string parameters = "{}")
+        public static string RunScript(RhinoDoc doc, string code, string language, string parameters = "{}", string model = "", string part = "")
         {
             if (string.IsNullOrWhiteSpace(code))
                 throw new ArgumentException("Script code cannot be empty.", nameof(code));
@@ -29,6 +29,8 @@ namespace RhinoMcpPlugin.Exec
             script.SetupScriptContext(doc);
             script.SetVariable("mcp_result", "");
             script.SetVariable("mcp_params_json", parameters);
+            script.SetVariable("mcp_model_id", model ?? "");
+            script.SetVariable("mcp_part_id", part ?? "");
             if (!script.ExecuteScript(code))
                 throw new InvalidOperationException("Rhino Python script execution failed. Inspect geometry before retrying.");
             var result = script.GetVariable("mcp_result");
@@ -51,7 +53,7 @@ namespace RhinoMcpPlugin.Exec
                 bool? solid = g switch { Brep b => b.IsSolid, Mesh m => m.IsClosed,
                     Extrusion e => e.IsSolid, _ => null };
                 return new {
-                    name = o.Attributes.Name, part = o.Attributes.GetUserString("part_id"),
+                    name = o.Attributes.Name, model = o.Attributes.GetUserString("model_id"), part = o.Attributes.GetUserString("part_id"),
                     instance = o.Attributes.GetUserString("instance_id"),
                     layer = doc.Layers[o.Attributes.LayerIndex]?.FullPath,
                     type = g.ObjectType.ToString(), valid = g.IsValid, solid,

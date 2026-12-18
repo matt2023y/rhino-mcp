@@ -1,5 +1,7 @@
 # Rhino 8 插件
 
+3.3 客户端可用 doctor 查询版本和 partRevision 能力。有路径的文档可使用 run_component 保存最新零件修订。check_revision 在 UI 线程检查文件路径、修订和标记对象指纹，不修改几何。保存 .3dm 后再关闭 Rhino，确保修订随文件保存。
+
 源码从本项目原 Plugin 整理而来，保留 HTTP /mcp/v2、Bearer token、UI 线程串行执行和视口截图。
 
 - 构建：在 src 执行 `make plugin` 或 `dotnet build plugin/RhinoMcpPlugin.csproj -c Release`。
@@ -22,3 +24,11 @@
 当前根目录提供的 macOS ARM64 Yak 使用 .NET 8。Makefile 优先使用环境变量 `DOTNET_ROOT`，未设置时从 `dotnet --list-runtimes` 定位 .NET 8，也可设置 `YAK_DOTNET_ROOT=/path/to/dotnet`；不会改变编译插件所用的 `DOTNET`。打包在临时目录中进行，仅包含 manifest、插件和 deps.json，不包含源码、PDB、配置或 Go 程序，也不会发布到 Yak 服务器。
 
 打包格式参考 [Rhino 官方 Yak 插件打包文档](https://developer.rhino3d.com/en/guides/yak/creating-a-rhino-plugin-package/)。
+
+### 参数化失败恢复
+
+健康接口的 componentRollback 标识参数化脚本回滚能力。run_feature、run_component 和 run_parametric 在独立撤销记录内失败时，检查活动文档和撤销序号，并添加本次操作的撤销标记。仅在记录成功关闭、序号连续且没有其他记录活动时调用一次 Undo。仅收到标记回调才报告已确认，其他情形需检查现场。此机制不保证恢复脚本的外部副作用。未登记的普通脚本和宏不自动撤销。
+
+### 3.5 工作流程
+
+1132 的健康检查与文档绑定均返回 workflow=true。verify_part 核对零件实例和有效性，snapshot_part 在修订核验后导出独立 3dm。run_feature 用于已保存文档中的非参数化 Python 特征。脚本可读取 mcp_model_id 和 mcp_part_id。进度显示在 Rhino 命令历史，几何操作完成后刷新视图。出现错误时，只有确认撤销标记且受保护组件指纹恢复才返回 rolledBack=true。客户端不解析错误文本推断恢复。

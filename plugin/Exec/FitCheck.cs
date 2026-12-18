@@ -21,7 +21,7 @@ namespace RhinoMcpPlugin.Exec
             };
             if (solid == null) throw new InvalidOperationException("Solid conversion failed.");
             solids.Add(solid);
-            if (!solid.Transform(transform) || !solid.IsValid || !solid.IsSolid)
+            if (!solid.Transform(transform) || !solid.IsValid || !solid.IsSolid || !solid.IsManifold)
                 throw new InvalidOperationException("Fit inconclusive: invalid or open solid.");
             if (solid.SolidOrientation == BrepSolidOrientation.Inward) solid.Flip();
             if (solid.SolidOrientation != BrepSolidOrientation.Outward)
@@ -42,28 +42,66 @@ namespace RhinoMcpPlugin.Exec
             return box;
         }
 
+        private static double Volume(Brep solid)
+        {
+            if (solid == null || !solid.IsValid || !solid.IsSolid)
+                throw new InvalidOperationException("Fit inconclusive: invalid intersection.");
+            using var properties = VolumeMassProperties.Compute(solid)
+                ?? throw new InvalidOperationException("Fit inconclusive: volume calculation failed.");
+            var value = Math.Abs(properties.Volume);
+            if (!double.IsFinite(value) || value == 0)
+                throw new InvalidOperationException("Fit inconclusive: invalid volume.");
+            return value;
+        }
+
+        // With disjoint, connected boundaries, a boundary sample determines which
+        // solid contains the other. A centroid can lie in a hole, so use a vertex.
+        private static bool Inside(Brep candidate, Brep container, double tolerance)
+        {
+            var components = candidate.GetConnectedComponents();
+            if (components.Length != 0)
+            {
+                foreach (var component in components) component.Dispose();
+                throw new InvalidOperationException("Fit inconclusive: check disconnected shells separately.");
+            }
+            if (candidate.Vertices.Count == 0)
+                throw new InvalidOperationException("Fit inconclusive: no boundary sample.");
+            var point = candidate.Vertices[0].Location;
+            if (container.IsPointInside(point, tolerance, true)) return true;
+            if (container.IsPointInside(point, tolerance, false))
+                throw new InvalidOperationException("Fit inconclusive: boundary within document tolerance.");
+            return false;
+        }
+
         private static double IntersectionVolume(Brep a, Brep b, double tolerance)
         {
             var box = BoundingBox.Intersection(a.GetBoundingBox(true), b.GetBoundingBox(true));
             if (!box.IsValid || box.Min.X >= box.Max.X || box.Min.Y >= box.Max.Y || box.Min.Z >= box.Max.Z)
                 return 0;
+            if (GeometryBase.GeometryEquals(a, b)) return Volume(a);
             var pieces = Brep.CreateBooleanIntersection(a, b, tolerance)
                 ?? throw new InvalidOperationException("Fit inconclusive: boolean intersection failed.");
+            if (pieces.Length != 0)
+            {
+                try { return pieces.Sum(Volume); }
+                finally { foreach (var piece in pieces) piece?.Dispose(); }
+            }
+
+            // Rhino may return an empty result for full containment as well as
+            // separation. Never infer clearance from the empty array alone.
+            var ok = Rhino.Geometry.Intersect.Intersection.BrepBrep(a, b, tolerance,
+                out var curves, out var points);
             try
             {
-                double volume = 0;
-                foreach (var piece in pieces)
-                {
-                    if (piece == null || !piece.IsValid || !piece.IsSolid)
-                        throw new InvalidOperationException("Fit inconclusive: invalid intersection.");
-                    using var properties = VolumeMassProperties.Compute(piece)
-                        ?? throw new InvalidOperationException("Fit inconclusive: volume calculation failed.");
-                    volume += Math.Abs(properties.Volume);
-                }
-                if (!double.IsFinite(volume)) throw new InvalidOperationException("Non-finite intersection volume.");
-                return volume;
+                if (!ok || curves == null || points == null || curves.Length != 0 || points.Length != 0)
+                    throw new InvalidOperationException("Fit inconclusive: empty boolean with unresolved surface contact.");
             }
-            finally { foreach (var piece in pieces) piece?.Dispose(); }
+            finally { if (curves != null) foreach (var curve in curves) curve?.Dispose(); }
+            var aInside = Inside(a, b, tolerance);
+            var bInside = Inside(b, a, tolerance);
+            if (aInside && bInside)
+                throw new InvalidOperationException("Fit inconclusive: inconsistent containment.");
+            return aInside ? Volume(a) : bInside ? Volume(b) : 0;
         }
 
         internal static string Check(RhinoDoc doc, Dictionary<string, JsonElement> args)

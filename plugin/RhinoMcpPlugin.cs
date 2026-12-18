@@ -422,7 +422,7 @@ namespace RhinoMcpPlugin
                 try
                 {
                     var remoteEndPoint = client.Client.RemoteEndPoint as IPEndPoint;
-                    if (remoteEndPoint == null || !IsAllowedRemoteAddress(remoteEndPoint.Address))
+                    if (remoteEndPoint == null || !EndpointConfiguration.IsAllowedRemoteAddress(remoteEndPoint.Address))
                     {
                         await WriteJson(stream, 403, new { success = false, error = "Forbidden" }, cancellationToken);
                         return;
@@ -458,7 +458,7 @@ namespace RhinoMcpPlugin
 
                     if (request.Path == "/health" && request.Method == "GET")
                     {
-                        await WriteJson(stream, 200, new { success = true }, cancellationToken);
+                        await WriteJson(stream, 200, new { success = true, protocol = 2, pluginVersion = GetType().Assembly.GetName().Version.ToString(), partRevision = true, containmentCheck = true, componentRollback = true, workflow = true }, cancellationToken);
                         return;
                     }
                     if (request.Path != "/mcp/v2")
@@ -500,13 +500,18 @@ namespace RhinoMcpPlugin
                 }
                 catch (Exception ex)
                 {
-                    await TryWriteJson(stream, 500, new { success = false, error = ex.Message });
+                    await TryWriteJson(stream, 500, new { success = false, error = ex.Message, rolledBack = ex is RolledBackException });
                 }
                 finally
                 {
                     _connectionGate.Release();
                 }
             }
+        }
+
+        private sealed class RolledBackException : Exception
+        {
+            public RolledBackException(Exception failure) : base("Component undo confirmed. Verify geometry before retrying. " + failure.Message, failure) {}
         }
 
         private string Target(RhinoDoc doc) => FormattableString.Invariant(
@@ -520,7 +525,7 @@ namespace RhinoMcpPlugin
                 return await Executor.InvokeOnUiThreadAsync(() =>
                 {
                     var doc = RhinoDoc.ActiveDoc ?? throw new InvalidOperationException("No active Rhino document.");
-                    return JsonSerializer.Serialize(new { target = Target(doc), name = doc.Name,
+                    return JsonSerializer.Serialize(new { workflow = true, target = Target(doc), name = doc.Name, fileKey = PartRevision.FileKey(doc),
                         units = doc.ModelUnitSystem.ToString(), tolerance = doc.ModelAbsoluteTolerance });
                 });
 
@@ -540,13 +545,30 @@ namespace RhinoMcpPlugin
                         var doc = RhinoDoc.ActiveDoc;
                         if (doc == null || Target(doc) != request.Target)
                             throw new InvalidOperationException("Rhino instance, document, units or tolerance changed. Inspect and reconnect.");
+                        if (!string.IsNullOrEmpty(request.FileKey) && request.FileKey != PartRevision.FileKey(doc))
+                            throw new InvalidOperationException("Saved file changed. Reconnect before continuing.");
+                        if (request.Revisions != null)
+                            foreach (var revision in request.Revisions)
+                                PartRevision.Verify(doc, request.FileKey, request.Model, revision.Key, revision.Value);
                         var args = request.Params;
+                        if (!string.IsNullOrWhiteSpace(request.Progress))
+                            RhinoApp.WriteLine("[RhinoMCP] " + request.Progress.Replace("\r", " ").Replace("\n", " "));
+                        if (request.Action == "verify_part")
+                        {
+                            var part = GetString(args, "part");
+                            return PartRevision.VerifyPart(doc, GetString(args, "model"), part, args["quantity"].GetInt32());
+                        }
+                        if (request.Action == "snapshot_part")
+                        {
+                            PartRevision.Verify(doc, request.FileKey, request.Model, request.Part, request.Previous);
+                            return PartRevision.Export(doc, request.Model, request.Part, args["quantity"].GetInt32());
+                        }
                         if (request.Action == "check_fit") return FitCheck.Check(doc, args);
                         if (request.Action == "verify_assembly")
                         {
                             var model = GetString(args, "model");
                             return AssemblyCheck.Verify(args["expected"].Deserialize<Dictionary<string, int>>(),
-                                doc.Objects.Where(o => o.Attributes.GetUserString("model_id") == model)
+                                PartRevision.Objects(doc).Where(o => o.Attributes.GetUserString("model_id") == model)
                                     .Select(o => (o.Attributes.GetUserString("part_id"),
                                         o.Attributes.GetUserString("instance_id"), o.Geometry.IsValid)));
                         }
@@ -555,19 +577,59 @@ namespace RhinoMcpPlugin
                                 args.TryGetValue("selected", out var flag) && flag.GetBoolean(), GetInteger(args, "offset", 0));
                         if (request.Action == "capture")
                             return CaptureTool.Go(GetInteger(args, "width", 1200), GetInteger(args, "height", 900));
-                        if (request.Action != "run_command" && request.Action != "run_script" && request.Action != "run_parametric")
+                        var guarded = request.Action == "run_feature" || request.Action == "run_component" || request.Action == "check_revision";
+                        if (guarded)
+                        {
+                            PartRevision.Verify(doc, request.FileKey, request.Model, request.Part, request.Previous);
+                            if (request.Action == "check_revision") return "OK";
+                        }
+                        if (!guarded && request.Action != "run_command" && request.Action != "run_script" && request.Action != "run_parametric")
                             throw new ArgumentException("Unknown action.");
+                        var before = guarded ? PartRevision.Fingerprint(doc, request.Model, request.Part) : null;
                         var undo = doc.BeginUndoRecord("Rhino MCP " + id);
                         try
                         {
                             var output = request.Action == "run_command" ? Executor.Run(GetString(args, "command"))
                                 : Executor.RunScript(doc, GetString(args, "code"), GetString(args, "lang", "python"),
-                                    request.Action == "run_parametric" ? args["parameters"].GetRawText() : "{}");
+                                    request.Action == "run_component" || request.Action == "run_parametric" ? args["parameters"].GetRawText() : "{}", request.Model, request.Part);
                             if (RhinoDoc.ActiveDoc == null || Target(RhinoDoc.ActiveDoc) != request.Target)
                                 throw new InvalidOperationException("Document changed during execution. Inspect before retrying.");
+                            if (guarded)
+                            {
+                                PartRevision.Verify(doc, request.FileKey, request.Model, request.Part, null);
+                                PartRevision.Record(doc, request.Model, request.Part, id);
+                            }
                             return output;
                         }
-                        finally { if (undo != 0) doc.EndUndoRecord(undo); }
+                        catch (Exception failure) when (guarded || request.Action == "run_parametric")
+                        {
+                            // A script can fail before it creates any object. Force a nonempty
+                            // record so Undo cannot consume the preceding user operation.
+                            var confirmed = false;
+                            if (undo != 0 && RhinoDoc.ActiveDoc == doc && Target(doc) == request.Target &&
+                                doc.CurrentUndoRecordSerialNumber == undo && doc.NextUndoRecordSerialNumber == undo + 1)
+                            {
+                                var marker = false;
+                                if (doc.AddCustomUndoEvent("Rhino MCP " + id, (_, _) => marker = true))
+                                {
+                                    var ended = doc.EndUndoRecord(undo);
+                                    var serial = undo;
+                                    undo = 0;
+                                    if (ended && RhinoDoc.ActiveDoc == doc && doc.CurrentUndoRecordSerialNumber == 0 &&
+                                        doc.NextUndoRecordSerialNumber == serial + 1)
+                                        confirmed = doc.Undo() && marker;
+                                }
+                            }
+                            if (confirmed && (!guarded || (PartRevision.FileKey(doc) == request.FileKey &&
+                                before == PartRevision.Fingerprint(doc, request.Model, request.Part))))
+                                throw new RolledBackException(failure);
+                            throw new InvalidOperationException("Component undo unconfirmed. Inspect before retrying. " + failure.Message, failure);
+                        }
+                        finally
+                        {
+                            if (undo != 0) doc.EndUndoRecord(undo);
+                            if (RhinoDoc.ActiveDoc == doc) doc.Views.Redraw();
+                        }
                     });
                     _tasks.Finish(id, "completed");
                     return value;
@@ -612,22 +674,6 @@ namespace RhinoMcpPlugin
             return result;
         }
 
-        private static bool IsAllowedRemoteAddress(IPAddress address)
-        {
-            if (address == null)
-                return false;
-            if (address.IsIPv4MappedToIPv6)
-                address = address.MapToIPv4();
-
-            var bytes = address.GetAddressBytes();
-            if (bytes.Length != 4)
-                return false;
-
-            return address.Equals(IPAddress.Loopback) ||
-                (bytes[0] == 192 && bytes[1] == 168) ||
-                bytes[0] == 10;
-        }
-
         private static IPAddress[] GetAllowedLocalAddresses()
         {
             var addresses = new HashSet<IPAddress> { IPAddress.Loopback };
@@ -641,7 +687,7 @@ namespace RhinoMcpPlugin
                     foreach (var unicast in network.GetIPProperties().UnicastAddresses)
                     {
                         var address = unicast.Address;
-                        if (address.AddressFamily == AddressFamily.InterNetwork && IsAllowedRemoteAddress(address))
+                        if (address.AddressFamily == AddressFamily.InterNetwork && EndpointConfiguration.IsAllowedRemoteAddress(address))
                             addresses.Add(address);
                     }
                 }
@@ -870,6 +916,18 @@ namespace RhinoMcpPlugin
         private sealed class Req
         {
             public Req() { }
+            [JsonPropertyName("revisions")]
+            public Dictionary<string, string> Revisions { get; set; }
+            [JsonPropertyName("progress")]
+            public string Progress { get; set; }
+            [JsonPropertyName("fileKey")]
+            public string FileKey { get; set; }
+            [JsonPropertyName("model")]
+            public string Model { get; set; }
+            [JsonPropertyName("part")]
+            public string Part { get; set; }
+            [JsonPropertyName("previous")]
+            public string Previous { get; set; }
             [JsonPropertyName("target")]
             public string Target { get; set; }
             [JsonPropertyName("requestId")]

@@ -20,6 +20,10 @@ static class Program
             var token = new string('a', 44);
             Check(EndpointConfiguration.SaveIfMissing(root, 54321, token), "Initial save");
             var saved = EndpointConfiguration.LoadSaved(root);
+            foreach (var address in new[] {"127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "::ffff:172.31.255.254"})
+                Check(EndpointConfiguration.IsAllowedRemoteAddress(System.Net.IPAddress.Parse(address)), address);
+            foreach (var address in new[] {"172.15.255.255", "172.32.0.0", "192.169.1.1", "203.0.113.1"})
+                Check(!EndpointConfiguration.IsAllowedRemoteAddress(System.Net.IPAddress.Parse(address)), address);
             Check(EndpointConfiguration.ShouldListenOnLan(null, false), "First start must listen on LAN");
             Check(saved.AllowLan, "New configuration must enable LAN");
             Check(!EndpointConfiguration.ShouldListenOnLan(null, true), "Unreadable config must stay local");

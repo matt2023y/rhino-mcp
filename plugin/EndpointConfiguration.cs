@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,6 +21,23 @@ namespace RhinoMcpPlugin
         public int Port { get; set; }
         [JsonPropertyName("token")]
         public string Token { get; set; }
+
+        internal static bool IsAllowedRemoteAddress(IPAddress address)
+        {
+            if (address == null)
+                return false;
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            var bytes = address.GetAddressBytes();
+            if (bytes.Length != 4)
+                return false;
+
+            return address.Equals(IPAddress.Loopback) ||
+                (bytes[0] == 192 && bytes[1] == 168) ||
+                (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                bytes[0] == 10;
+        }
 
         internal static string ConfigPath(string profile) =>
             Path.Combine(profile, ".rhino-mcp", "config.json");

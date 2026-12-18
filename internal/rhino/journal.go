@@ -2,7 +2,6 @@ package rhino
 
 import (
 	"bufio"
-
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,7 +21,10 @@ type artifact struct {
 	SHA256 string `json:"sha256"`
 }
 type journalEvent struct {
-	Parametric bool `json:"parametric,omitempty"`
+	Tracked    bool   `json:"tracked,omitempty"`
+	Planned    bool   `json:"planned,omitempty"`
+	FileKey    string `json:"fileKey,omitempty"`
+	Parametric bool   `json:"parametric,omitempty"`
 	ComponentStep
 	Units     string                 `json:"units,omitempty"`
 	Tolerance float64                `json:"tolerance,omitempty"`
@@ -152,6 +154,9 @@ func readJournal(path string) ([]journalStep, error) {
 				}
 				replaced[id] = true
 			}
+			if e.Tool == "verify_part" && (e.Arguments["model"] != e.Model || e.Arguments["part"] != e.Part) {
+				return nil, errors.New("part snapshot mismatch")
+			}
 			if (e.Tool == "verify_assembly" || e.Tool == "check_fit") && e.Arguments["model"] != e.Model {
 				return nil, errors.New("assembly model mismatch")
 			}
@@ -165,7 +170,10 @@ func readJournal(path string) ([]journalStep, error) {
 			if !ok || steps[index].Result != nil {
 				return nil, errors.New("orphan or duplicate result")
 			}
-			if e.Status != "ok" && e.Status != "error" && e.Status != "uncertain" {
+			if e.Status == "rolled_back" && steps[index].Request.Tool != "script" {
+				return nil, errors.New("unexpected rollback result")
+			}
+			if e.Status != "ok" && e.Status != "error" && e.Status != "uncertain" && e.Status != "rolled_back" {
 				return nil, errors.New("invalid result status")
 			}
 			copy := e
@@ -174,47 +182,12 @@ func readJournal(path string) ([]journalStep, error) {
 			return nil, errors.New("unknown journal event")
 		}
 	}
+	if a, err := loadPlan(path); err == nil && a.Model == model {
+		a.inferLegacy(steps)
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	return steps, scanner.Err()
-}
-func effectivePlan(steps []journalStep, from string) ([]journalStep, error) {
-	if len(steps) == 0 {
-		return nil, errors.New("journal is empty")
-	}
-	replaced := map[string]bool{}
-	for _, s := range steps {
-		if s.Result != nil && s.Result.Status == "ok" {
-			for _, id := range s.Request.Replaces {
-				replaced[id] = true
-			}
-		}
-	}
-	var plan []journalStep
-	for _, s := range steps {
-		if replaced[s.Request.ID] {
-			continue
-		}
-		if s.Result == nil {
-			return nil, fmt.Errorf("unresolved step %s: pending", s.Request.ID)
-		}
-		if s.Result.Status != "ok" {
-			return nil, fmt.Errorf("unresolved step %s: %s", s.Request.ID, s.Result.Status)
-		}
-		for _, dep := range s.Request.DependsOn {
-			if replaced[dep] {
-				return nil, fmt.Errorf("step %s depends on replaced step %s; rebuild dependent steps", s.Request.ID, dep)
-			}
-		}
-		plan = append(plan, s)
-	}
-	if from != "" {
-		for i, s := range plan {
-			if s.Request.ID == from {
-				return plan[i:], nil
-			}
-		}
-		return nil, errors.New("--from is not an effective step")
-	}
-	return plan, nil
 }
 func saveImage(encoded, path, id string) (artifact, error) {
 	data, err := decodeCapture(encoded)
@@ -233,7 +206,9 @@ func saveImage(encoded, path, id string) (artifact, error) {
 }
 
 type callMeta struct {
-	lockedPath string // only set by rebuild while holding the journal lock
+	index, total int
+	previous     string
+	lockedPath   string // only set by rebuild while holding the journal lock
 	ComponentStep
 	Mode     string   `json:"mode"`
 	Model    string   `json:"model"`
@@ -276,6 +251,18 @@ type runtime struct {
 }
 
 func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMeta) toolResult {
+	if tool == "build_sequence" {
+		return rt.sequence(args)
+	}
+	if tool == "component_library" {
+		return rt.library(args)
+	}
+	if tool == "build_control" {
+		return buildCommand(rt.root, args)
+	}
+	if tool == "project_status" {
+		return rt.projectStatus(args)
+	}
 	if tool == "rebuild" {
 		return rt.rebuild(args)
 	}
@@ -327,13 +314,21 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 		meta.Kind = "check"
 		meta.Stage = "verify"
 	}
-	if tool == "verify_assembly" {
+	if tool == "verify_assembly" || tool == "verify_part" {
 		if len(args) != 0 || !validSlug(meta.Model) {
-			return resultError(errors.New("verify_assembly requires journal.model only"))
+			return resultError(errors.New("verification requires journal.model and no other arguments"))
 		}
 		path, err := journalPath(rt.root, meta.Model)
 		if err != nil {
 			return resultError(err)
+		}
+		if meta.lockedPath != path {
+			unlock, err := acquireLock(path)
+			if err != nil {
+				return resultError(err)
+			}
+			defer unlock()
+			meta.lockedPath = path
 		}
 		a, err := loadPlan(path)
 		if err != nil {
@@ -347,6 +342,9 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 			expected[p.ID] = float64(p.Quantity)
 		}
 		args = map[string]interface{}{"model": meta.Model, "expected": expected}
+		if tool == "verify_part" {
+			args = map[string]any{"model": meta.Model, "part": meta.Part, "quantity": expected[meta.Part]}
+		}
 		meta.Kind = "check"
 		meta.Stage = "verify"
 	}
@@ -376,12 +374,15 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 	if meta.Label != "" && strings.TrimSpace(meta.Label) == "" {
 		return resultError(errors.New("label cannot be whitespace"))
 	}
+	if meta.Mode == "replay" && (tool == "script" || tool == "exec") {
+		return resultError(errors.New("use the standalone replay tool for recorded mutations"))
+	}
 	if meta.Mode == "replay" {
 		if err := rt.bound.connect(cfg); err != nil {
 			return resultError(err)
 		}
 		rt.controls.Store(&rt.bound.cfg)
-		value, err := rt.bound.call(request, newID())
+		value, err := rt.bound.callStep(request, newID(), defaultStepInterval)
 		if err != nil {
 			out := resultError(err)
 			var uncertain *uncertainError
@@ -428,17 +429,26 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 	if err != nil && !os.IsNotExist(err) {
 		return resultError(err)
 	}
-	ids := map[string]bool{}
+	ids := map[string]journalEvent{}
 	for _, s := range steps {
 		if s.Request.Model != meta.Model {
 			return resultError(errors.New("journal model mismatch"))
 		}
-		ids[s.Request.ID] = true
+		ids[s.Request.ID] = s.Request
 	}
 	used := map[string]bool{}
 	for _, id := range meta.Replaces {
-		if !ids[id] || used[id] {
+		if _, exists := ids[id]; !exists || used[id] {
 			return resultError(errors.New("replaces needs distinct earlier request ids"))
+		}
+		if ids[id].Kind == "model" && ids[id].Part != "" && ids[id].Stage != meta.Stage {
+			return resultError(errors.New("replacement must preserve the modeling stage"))
+		}
+		if ids[id].Parametric && request.Action != "run_parametric" {
+			return resultError(errors.New("parameterized replacements must retain parameters"))
+		}
+		if err := replacementAllowed(ids[id], journalEvent{Tool: tool, Kind: meta.Kind, ComponentStep: meta.ComponentStep, Arguments: args}); err != nil {
+			return resultError(err)
 		}
 		used[id] = true
 	}
@@ -446,7 +456,7 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 		meta.Replaces = []string{}
 	}
 	id := newID()
-	// Assembly checks must be repeated after a parameterized component is replaced.
+	// Assembly checks must be repeated after a component is replaced.
 	if tool == "verify_assembly" || tool == "check_fit" {
 		excluded := map[string]bool{}
 		for _, id := range meta.DependsOn {
@@ -460,9 +470,33 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 			}
 		}
 		for _, s := range steps {
-			if s.Request.Parametric && s.Result != nil && s.Result.Status == "ok" && !excluded[s.Request.ID] {
+			if s.Request.Kind == "model" && s.Result != nil && s.Result.Status == "ok" && !excluded[s.Request.ID] {
 				meta.DependsOn = append(meta.DependsOn, s.Request.ID)
 			}
+		}
+	}
+	if (tool == "script" || tool == "exec") && meta.Part != "" && meta.Kind != "model" {
+		return resultError(errors.New("part scripts must use kind=model; use verify_part for part checks"))
+	}
+	if meta.Kind == "model" && (meta.Part != "" || meta.Stage == "assembly") || tool == "verify_part" {
+		a, err := loadPlan(path)
+		if err != nil {
+			return resultError(err)
+		}
+		if request.Action == "run_parametric" && meta.Stage == "shape" {
+			linked, parent, err := a.lookup(meta.Part).linked(steps)
+			if err != nil {
+				return resultError(err)
+			}
+			addDependency(&meta.ComponentStep, parent)
+			for key, v := range linked {
+				if !dimensionEqual(args["parameters"].(map[string]any)[key], v) {
+					return resultError(fmt.Errorf("linked dimension %s must equal %v", key, v))
+				}
+			}
+		}
+		if err := a.wire(&meta, tool, steps); err != nil {
+			return resultError(err)
 		}
 	}
 	if err := rt.validateStep(meta, steps); err != nil {
@@ -474,10 +508,81 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 	rt.controls.Store(&rt.bound.cfg)
 	doc := rt.bound.doc
 	event := journalEvent{Parametric: request.Action == "run_parametric", ComponentStep: meta.ComponentStep, Units: doc.Units, Tolerance: doc.Tolerance, Target: doc.Target, V: 1, Event: "request", Model: meta.Model, ID: id, At: now(), Label: meta.Label, Kind: meta.Kind, Tool: tool, Arguments: args, Replaces: meta.Replaces, Note: meta.Note}
+	event.Planned = true
+	event.FileKey = doc.FileKey
+	if !observation(tool) {
+		if err := checkOrigin(steps, event); err != nil {
+			return resultError(err)
+		}
+		request.FileKey = doc.FileKey
+	}
+	if event.Kind == "model" && event.Part != "" && doc.FileKey != "" && event.Stage != "layout" {
+		prior := latestRevision(steps, event.Part)
+		if prior != "" {
+			meta.previous = prior
+		}
+		if tool != "script" || request.Params["lang"] != "python" {
+			if prior != "" || len(meta.Replaces) > 0 {
+				return resultError(errors.New("use a tracked Python script to edit a saved part"))
+			}
+		} else {
+			event.Tracked = true
+			request.FileKey, request.Model, request.Part, request.Previous = doc.FileKey, event.Model, event.Part, meta.previous
+			if meta.previous != "" {
+				probe := request
+				probe.Action = "check_revision"
+				probe.Params = map[string]interface{}{}
+				if _, err := rt.bound.call(probe, newID()); err != nil {
+					return resultError(err)
+				}
+			}
+			request.Action = "run_feature"
+			if event.Parametric {
+				request.Action = "run_component"
+			}
+		}
+	} else if len(meta.Replaces) > 0 && event.Kind == "model" {
+		for _, old := range meta.Replaces {
+			if ids[old].Tracked || ids[old].Parametric && ids[old].FileKey != "" {
+				return resultError(errors.New("saved component replacement requires original tracked file and stage"))
+			}
+		}
+
+	}
+	if !doc.Workflow && (request.Action == "run_feature" || tool == "verify_part") {
+		return resultError(errors.New("install the 3.5 Rhino plugin and reconnect before this step"))
+	}
+	if doc.Workflow && doc.FileKey != "" && (tool == "verify_part" || tool == "verify_assembly" || tool == "check_fit" || event.Stage == "assembly") {
+		request.Revisions = map[string]string{}
+		for _, s := range steps {
+			e := s.Request
+			if (tool != "verify_part" || e.Part == event.Part) && e.Kind == "model" && e.Part != "" && (e.Tracked || e.Parametric) && e.FileKey != "" && s.Result != nil && s.Result.Status == "ok" {
+				request.Revisions[e.Part] = e.ID
+			}
+		}
+	}
+	request.Model, request.Part = event.Model, event.Part
+	if meta.index == 0 {
+		meta.index = len(steps) + 1
+	}
+	request.Progress = stepLabel(event, meta.index, meta.total)
+	interval := defaultStepInterval
+	if !observation(tool) {
+		interval, err = rt.bound.permit(path, request.Progress, defaultStepInterval, meta.total > 0, false)
+		if err != nil {
+			return resultError(err)
+		}
+	}
 	if err := appendEvent(path, event); err != nil {
+		if !observation(tool) {
+			finishProgress(path, err)
+		}
 		return resultError(err)
 	}
-	value, callErr := rt.bound.call(request, id)
+	value, callErr := rt.bound.callStep(request, id, interval)
+	if !observation(tool) {
+		finishProgress(path, callErr)
+	}
 	result := journalEvent{V: 1, Event: "result", Model: meta.Model, ID: id, At: now(), Status: "ok", Message: firstNonEmpty(redact(value, cfg), "OK")}
 	if callErr == nil && tool == "capture" {
 		result.Message = "PNG captured"
@@ -493,6 +598,10 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 		var uncertain *uncertainError
 		if errors.As(callErr, &uncertain) {
 			result.Status = "uncertain"
+		}
+		var rolled *rolledBackError
+		if errors.As(callErr, &rolled) {
+			result.Status = "rolled_back"
 		}
 		result.Message = redact(callErr.Error(), cfg)
 	}
@@ -519,6 +628,14 @@ func (rt *runtime) invoke(tool string, args map[string]interface{}, meta callMet
 
 // The modeling worker owns this cache under the journal lock. Keep only the
 // last model's metadata. Replay always parses the complete source from disk.
+func compactArguments(e *journalEvent) {
+	if e.Parametric {
+		e.Arguments = map[string]any{"parameters": e.Arguments["parameters"]}
+	} else if e.Tool != "check_fit" && e.Tool != "verify_part" {
+		e.Arguments = nil
+	}
+}
+
 type journalCache struct {
 	info  os.FileInfo
 	steps []journalStep
@@ -534,7 +651,7 @@ func (c *journalCache) read(path string) ([]journalStep, error) {
 	}
 	steps, err := readJournal(path)
 	for i := range steps {
-		steps[i].Request.Arguments = nil
+		compactArguments(&steps[i].Request)
 		if steps[i].Result != nil {
 			steps[i].Result.Message = ""
 		}
@@ -543,7 +660,7 @@ func (c *journalCache) read(path string) ([]journalStep, error) {
 }
 func (c *journalCache) update(path string, steps []journalStep, req, res journalEvent) {
 	c.info, _ = os.Stat(path)
-	req.Arguments = nil
+	compactArguments(&req)
 	res.Message = ""
 	c.steps = append(steps, journalStep{Request: req, Result: &res})
 }

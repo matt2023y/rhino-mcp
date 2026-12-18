@@ -14,12 +14,19 @@ import (
 )
 
 type rhinoRequest struct {
+	Revisions map[string]string      `json:"revisions,omitempty"`
+	Progress  string                 `json:"progress,omitempty"`
+	FileKey   string                 `json:"fileKey,omitempty"`
+	Model     string                 `json:"model,omitempty"`
+	Part      string                 `json:"part,omitempty"`
+	Previous  string                 `json:"previous,omitempty"`
 	Target    string                 `json:"target,omitempty"`
 	ID        string                 `json:"requestId,omitempty"`
 	TimeoutMS int64                  `json:"timeoutMs,omitempty"`
 	Action    string                 `json:"action"`
 	Params    map[string]interface{} `json:"params"`
 }
+type rolledBackError struct{ error }
 type uncertainError struct{ err error }
 
 const (
@@ -94,9 +101,10 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 				continue
 			}
 			var result struct {
-				Success bool   `json:"success"`
-				Data    string `json:"data"`
-				Error   string `json:"error"`
+				Success    bool   `json:"success"`
+				RolledBack bool   `json:"rolledBack"`
+				Data       string `json:"data"`
+				Error      string `json:"error"`
 			}
 			if json.Unmarshal(data, &result) != nil {
 				return "", &uncertainError{errors.New("invalid Rhino response")}
@@ -104,6 +112,9 @@ func pluginCall(ctx context.Context, cfg settings, request rhinoRequest) (string
 			if res.StatusCode != 200 || !result.Success {
 				if result.Error == "" {
 					result.Error = fmt.Sprintf("Rhino returned HTTP %d", res.StatusCode)
+				}
+				if result.RolledBack && (request.Action == "run_component" || request.Action == "run_parametric" || request.Action == "run_feature") {
+					return "", &rolledBackError{errors.New(redact(result.Error, cfg))}
 				}
 				return "", errors.New(redact(result.Error, cfg))
 			}

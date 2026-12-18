@@ -25,15 +25,17 @@ func dimensions(v interface{}) (map[string]interface{}, error) {
 }
 
 type rebuildPreview struct {
-	Model       string                 `json:"model"`
-	Step        string                 `json:"step"`
-	Part        string                 `json:"part"`
-	Before      map[string]interface{} `json:"before"`
-	After       map[string]interface{} `json:"after"`
-	ReviewParts []string               `json:"reviewParts"`
-	ReviewSteps []string               `json:"reviewSteps"`
-	Code        string                 `json:"code"`
-	Digest      string                 `json:"digest"`
+	LinkedDimensions map[string]map[string]any `json:"linkedDimensions,omitempty"`
+	Dependencies     []string                  `json:"dependencies,omitempty"`
+	Model            string                    `json:"model"`
+	Step             string                    `json:"step"`
+	Part             string                    `json:"part"`
+	Before           map[string]interface{}    `json:"before"`
+	After            map[string]interface{}    `json:"after"`
+	ReviewParts      []string                  `json:"reviewParts"`
+	ReviewSteps      []string                  `json:"reviewSteps"`
+	Code             string                    `json:"code"`
+	Digest           string                    `json:"digest"`
 }
 
 // Preview and apply both hold the model lock. The digest covers the exact
@@ -49,19 +51,22 @@ func previewRebuild(path, model, id string, changes map[string]interface{}) (reb
 	if err != nil {
 		return p, source, err
 	}
+	if err := checkOrigin(steps, journalEvent{}); err != nil {
+		return p, source, err
+	}
+	hist, err := traceHistory(steps)
+	if err != nil {
+		return p, source, err
+	}
 	replaced := map[string]bool{}
-	for _, s := range steps {
-		if s.Result != nil && s.Result.Status == "ok" {
-			for _, old := range s.Request.Replaces {
-				replaced[old] = true
-			}
-		}
+	for old := range hist.next {
+		replaced[old] = true
 	}
 	for _, s := range steps {
-		if replaced[s.Request.ID] {
+		if replaced[s.Request.ID] || s.failedObservation() || s.rolledBack() {
 			continue
 		}
-		if s.Result != nil && s.Result.Status == "error" && (s.Request.Tool == "check_fit" || s.Request.Tool == "verify_assembly") {
+		if s.Result != nil && s.Result.Status == "error" && (s.Request.Tool == "verify_part" || s.Request.Tool == "check_fit" || s.Request.Tool == "verify_assembly") {
 			continue
 		}
 		if s.Result == nil || s.Result.Status != "ok" {
@@ -74,6 +79,21 @@ func previewRebuild(path, model, id string, changes map[string]interface{}) (reb
 	if a.Model != model || source.Model != model || source.Tool != "script" || source.Part == "" || source.Kind != "model" || source.Target == "" || !a.has(source.Part) {
 		return p, source, errors.New("expected an active parameterized component step")
 	}
+	resolved := hist.resolve(source.DependsOn)
+	stale := hist.staleSteps(steps)
+	for _, parent := range resolved {
+		if stale[parent] {
+			return p, source, fmt.Errorf("rebuild stale prerequisite %s first", parent)
+		}
+	}
+	refreshed := len(resolved) != len(source.DependsOn)
+	for i, id := range resolved {
+		if id != source.DependsOn[i] {
+			refreshed = true
+		}
+	}
+	source.DependsOn = resolved
+	p.Dependencies = resolved
 	p.Part = source.Part
 	p.Code, _ = source.Arguments["code"].(string)
 	p.Before, err = dimensions(source.Arguments["parameters"])
@@ -94,8 +114,33 @@ func previewRebuild(path, model, id string, changes map[string]interface{}) (reb
 		}
 		p.After[k] = v
 	}
-	if !changed {
+	var linked map[string]any
+	if source.Stage == "shape" {
+		linked, _, err = a.lookup(source.Part).linked(steps)
+	}
+	if err != nil {
+		return p, source, err
+	}
+	for key, v := range linked {
+		if _, exists := p.Before[key]; !exists {
+			return p, source, fmt.Errorf("missing linked dimension %s", key)
+		}
+		if changes[key] != nil && !dimensionEqual(changes[key], p.Before[key]) && !dimensionEqual(changes[key], v) {
+			return p, source, fmt.Errorf("cannot override linked dimension %s", key)
+		}
+		if p.Before[key] != v {
+			changed = true
+		}
+		p.After[key] = v
+	}
+	if !changed && !refreshed {
 		return p, source, errors.New("no dimensions changed")
+	}
+	if source.Stage == "shape" {
+		p.LinkedDimensions, err = a.projectLinks(source.Part, p.After, steps)
+	}
+	if err != nil {
+		return p, source, err
 	}
 	// Follow both assembly placement and explicit step dependencies to a fixed point.
 	affected := map[string]bool{source.Part: true}
@@ -113,7 +158,7 @@ func previewRebuild(path, model, id string, changes map[string]interface{}) (reb
 				continue
 			}
 			hit := affected[e.Part]
-			for _, dep := range e.DependsOn {
+			for _, dep := range hist.resolve(e.DependsOn) {
 				hit = hit || impacted[dep]
 			}
 			if hit {
@@ -185,10 +230,18 @@ func (rt *runtime) rebuild(args map[string]interface{}) toolResult {
 	} else if digest != p.Digest {
 		return resultError(errors.New("preview changed; inspect a new preview before applying"))
 	}
-	if rt.bound.doc.Target != source.Target {
+	doc := rt.bound.doc
+	if source.FileKey != "" {
+		if doc.FileKey != source.FileKey || doc.Units != source.Units || doc.Tolerance != source.Tolerance {
+			return resultError(errors.New("inspect and bind the original saved file with matching units and tolerance"))
+		}
+	} else if doc.Target != source.Target {
 		return resultError(errors.New("inspect and bind the original Rhino document before rebuilding"))
 	}
 	source.Arguments["parameters"] = p.After
 	meta := callMeta{Model: model, Label: "Rebuild " + source.Part, Kind: "model", ComponentStep: source.ComponentStep, Replaces: []string{id}, lockedPath: path}
+	if source.FileKey != "" {
+		meta.previous = source.ID
+	}
 	return rt.invoke("script", source.Arguments, meta)
 }

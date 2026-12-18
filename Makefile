@@ -7,10 +7,10 @@ MACOS_BIN_DIR ?= .build/macos
 YAK ?= $(CURDIR)/yak
 YAK_PLATFORM ?= any
 YAK_DOTNET_ROOT ?= $(if $(DOTNET_ROOT),$(DOTNET_ROOT),$(shell $(DOTNET) --list-runtimes 2>/dev/null | sed -n 's|^Microsoft.NETCore.App 8\.[^[]*\[\(.*\)/shared/Microsoft.NETCore.App\]$$|\1|p' | head -n 1))
-.PHONY: check-packages test-race help build build-windows build-macos compress-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
+.PHONY: control test-workflow test-live doctor check-packages test-race help build build-windows build-macos compress-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
 
 help:
-	@echo "build / build-windows (UPX); build-macos (macOS arm64 + APFS compression); compress-macos MACOS_BIN_DIR=/path/to/bin; package: both platforms; check-packages: verify current ZIPs; package-windows; package-macos; package-plugin: rebuild RHP and Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; test-race; check: tests, vet and plugin build; plugin; plugin-test; config; server"
+	@echo "build / build-windows (UPX); build-macos (macOS arm64 + APFS compression); compress-macos MACOS_BIN_DIR=/path/to/bin; package: both platforms; check-packages: verify current ZIPs; package-windows; package-macos; package-plugin: rebuild RHP and Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; test-race; test-live (requires Rhino); test-workflow; control MODEL=name ACTION=status [SECONDS_PER_STEP=0.3]; check: tests, vet and plugin build; plugin; plugin-test; config; doctor; server"
 
 build: build-windows build-macos plugin
 
@@ -52,11 +52,25 @@ compress-macos:
 test:
 	go test ./...
 
+test-workflow:
+	go test -count=1 -v -run 'Test(Workflow|BuildControls|ComponentSnapshot|DraftAndSequence|LinkedRoundoff|StructuredRollback|VisibleStepIntervals)' ./internal/rhino
+
+ACTION ?= status
+control:
+	@test -n "$(MODEL)" || { echo "Set MODEL to the project name"; exit 1; }
+	go run ./cmd/rhino-tool control "$(MODEL)" "$(ACTION)" $(if $(SECONDS_PER_STEP),"$(SECONDS_PER_STEP)")
+
+test-live:
+	go test -tags=rhinolive -count=1 -run '^TestLiveRhino$$' -v ./internal/rhino
+
 test-race:
 	go test -race ./...
 
 check: test plugin-test plugin
 	go vet ./...
+
+doctor:
+	go run ./cmd/rhino-tool doctor
 
 config:
 	go run ./cmd/rhino-tool config

@@ -24,7 +24,7 @@ func testAssemblyRuntime(t *testing.T, handler http.HandlerFunc) *runtime {
 	writeTestFile(t, filepath.Join(home, ".rhino-mcp", "plugin-port-11-aa.json"), string(data))
 	rt := &runtime{root: root, session: "demo"}
 	var args map[string]interface{}
-	json.Unmarshal([]byte(`{"model":"demo","datum":"XY","parts":[{"id":"base","name":"Plate","quantity":1},{"id":"post","name":"Post","quantity":2,"base":"base","fit":"flush"},{"id":"lid","name":"Cover","quantity":1,"base":"post","fit":"on top"}]}`), &args)
+	json.Unmarshal([]byte(`{"model":"demo","requirements":"fixture","overview":"test assembly","datum":"XY","parts":[{"id":"base","name":"Plate","quantity":1},{"id":"post","name":"Post","quantity":2,"base":"base","fit":"flush"},{"id":"lid","name":"Cover","quantity":1,"base":"post","fit":"on top"}]}`), &args)
 	if r := rt.plan(args); r.IsError {
 		t.Fatal(r.text())
 	}

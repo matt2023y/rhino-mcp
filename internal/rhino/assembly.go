@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -42,19 +43,25 @@ func (s ComponentStep) validate(ids map[string]int) error {
 }
 
 type part struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Quantity int    `json:"quantity"`
-	Base     string `json:"base,omitempty"`
-	Fit      string `json:"fit,omitempty"`
+	Links    map[string]dimensionLink `json:"links,omitempty"`
+	ID       string                   `json:"id"`
+	Name     string                   `json:"name"`
+	Quantity int                      `json:"quantity"`
+	Base     string                   `json:"base,omitempty"`
+	Fit      string                   `json:"fit,omitempty"`
 }
 type assembly struct {
-	Model string `json:"model"`
-	Datum string `json:"datum"`
-	Parts []part `json:"parts"`
+	Requirements string `json:"requirements,omitempty"`
+	Overview     string `json:"overview,omitempty"`
+	Model        string `json:"model"`
+	Datum        string `json:"datum"`
+	Parts        []part `json:"parts"`
 }
 
 func (a assembly) validate() error {
+	if validSlug(a.Model) && len(a.Parts) == 0 && strings.TrimSpace(a.Requirements) != "" {
+		return nil
+	}
 	if !validSlug(a.Model) || strings.TrimSpace(a.Datum) == "" || len(a.Parts) == 0 {
 		return errors.New("plan needs model, datum and parts")
 	}
@@ -65,6 +72,16 @@ func (a assembly) validate() error {
 		}
 		if i == 0 && p.Base != "" || i > 0 && (!seen[p.Base] || strings.TrimSpace(p.Fit) == "") {
 			return fmt.Errorf("part %s needs an earlier base and fit; first part must be root", p.ID)
+		}
+		for key, link := range p.Links {
+			if p.Base == "" || !validSlug(key) || len(link.Terms) == 0 {
+				return fmt.Errorf("invalid dimension link on %s", p.ID)
+			}
+			for _, t := range link.Terms {
+				if !validSlug(t.Parameter) || t.Factor == 0 {
+					return fmt.Errorf("invalid term in %s.%s", p.ID, key)
+				}
+			}
 		}
 		seen[p.ID] = true
 	}
@@ -109,6 +126,17 @@ func (rt *runtime) plan(args map[string]interface{}) toolResult {
 			return resultError(err)
 		}
 	} else {
+		if old, e := loadPlan(path); e == nil {
+			if _, set := args["requirements"]; !set {
+				a.Requirements = old.Requirements
+			}
+			if _, set := args["overview"]; !set {
+				a.Overview = old.Overview
+			}
+			if len(old.Parts) > 0 && len(a.Parts) == 0 {
+				return resultError(errors.New("submit the complete existing BOM when revising a plan"))
+			}
+		}
 		if err = a.validate(); err != nil {
 			return resultError(err)
 		}
@@ -116,7 +144,20 @@ func (rt *runtime) plan(args map[string]interface{}) toolResult {
 		if err != nil && !os.IsNotExist(err) {
 			return resultError(err)
 		}
+		old, loadErr := loadPlan(path)
+		if loadErr != nil && !os.IsNotExist(loadErr) {
+			return resultError(loadErr)
+		}
+		if len(a.Parts) > 1 && (loadErr != nil || old.Requirements != "" || old.Overview != "") && (strings.TrimSpace(a.Requirements) == "" || strings.TrimSpace(a.Overview) == "") {
+			return resultError(errors.New("provide requirements and overview before the multi-part BOM"))
+		}
 		for _, s := range steps {
+			if loadErr == nil && s.Request.Kind == "model" && s.Request.Part != "" && s.Result != nil && s.Result.Status == "ok" {
+				before, after := old.lookup(s.Request.Part), a.lookup(s.Request.Part)
+				if before.Base != after.Base || !reflect.DeepEqual(before.Links, after.Links) {
+					return resultError(errors.New("cannot change recorded base or dimension links in place; use a new model"))
+				}
+			}
 			if !a.has(s.Request.Part) {
 				return resultError(errors.New("cannot remove a recorded part"))
 			}
@@ -161,20 +202,27 @@ func (rt *runtime) validateStep(m callMeta, steps []journalStep) error {
 	if err := m.ComponentStep.validate(ids); err != nil {
 		return err
 	}
+	hist, err := traceHistory(steps)
+	if err != nil {
+		return err
+	}
+	if err := hist.checkReplacement(m, steps, ids); err != nil {
+		return err
+	}
+	stale := hist.staleSteps(steps)
 	replaced := map[string]bool{}
-	for _, s := range steps {
-		if s.Result != nil && s.Result.Status == "ok" {
-			for _, id := range s.Request.Replaces {
-				replaced[id] = true
-			}
-		}
+	for id := range hist.next {
+		replaced[id] = true
 	}
 	for _, id := range m.Replaces {
+		if replaced[id] {
+			return fmt.Errorf("step %s already replaced", id)
+		}
 		replaced[id] = true
 	}
 	for _, id := range m.DependsOn {
 		s := steps[ids[id]]
-		if replaced[id] || s.Result == nil || s.Result.Status != "ok" {
+		if stale[id] || replaced[id] || s.Result == nil || s.Result.Status != "ok" {
 			return fmt.Errorf("dependency %s is unresolved or replaced", id)
 		}
 	}
@@ -188,6 +236,12 @@ func (rt *runtime) validateStep(m callMeta, steps []journalStep) error {
 	}
 	if a.Model != m.Model || !a.has(m.Part) {
 		return errors.New("unknown part or wrong model in plan")
+	}
+	if len(a.Parts) == 0 && m.Kind == "model" {
+		return errors.New("finish overview and BOM before modeling")
+	}
+	if m.Kind == "model" && m.Stage == "verify" {
+		return errors.New("use verify_part or verify_assembly to record checks")
 	}
 	if m.Kind == "model" && (m.Stage == "" || m.Part == "" && m.Stage != "layout" && m.Stage != "assembly") {
 		return errors.New("planned modeling requires stage and part (part optional for layout/assembly)")

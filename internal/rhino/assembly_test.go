@@ -19,7 +19,7 @@ func TestAssemblyPlanAndSteps(t *testing.T) {
 	root := t.TempDir()
 	rt := runtime{root: root}
 	var args map[string]interface{}
-	json.Unmarshal([]byte(`{"model":"frame","datum":"XY","parts":[{"id":"body","name":"Body","quantity":1},{"id":"lid","name":"Lid","quantity":1,"base":"body","fit":"flush"}]}`), &args)
+	json.Unmarshal([]byte(`{"model":"frame","requirements":"fixture","overview":"test assembly","datum":"XY","parts":[{"id":"body","name":"Body","quantity":1},{"id":"lid","name":"Lid","quantity":1,"base":"body","fit":"flush"}]}`), &args)
 	if r := rt.plan(args); r.IsError {
 		t.Fatal(r.text())
 	}

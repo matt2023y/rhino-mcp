@@ -15,8 +15,10 @@ import (
 
 const help = `Rhino tool (Windows / macOS, Go)
   rhino-tool[.exe] config
-  rhino-tool[.exe] replay --model NAME [--dry-run] [--from ID] [--step 0.5]
-  rhino-tool[.exe] replay --log FILE.jsonl [--dry-run] [--from ID] [--step 0.5]
+  rhino-tool[.exe] control MODEL pause|step|resume|stop|status|reset|speed [SECONDS]
+  rhino-tool[.exe] doctor
+  rhino-tool[.exe] replay --model NAME [--dry-run] [--from ID] [--step 0.3]
+  rhino-tool[.exe] replay --log FILE.jsonl [--dry-run] [--from ID] [--step 0.3]
 Config: local Rhino endpoint/config first, package .env only if absent.
 Replay talks directly to the Rhino plugin; no MCP client/server subprocess is needed.
 Outputs: models-logs beside SKILL.md, in both source and packaged layouts.
@@ -32,6 +34,37 @@ func RunTool(args []string) error {
 		return err
 	}
 	switch args[0] {
+	case "control":
+		if len(args) < 3 || len(args) > 4 {
+			return errors.New("control MODEL ACTION [seconds]")
+		}
+		params := map[string]any{"model": args[1], "action": args[2]}
+		if len(args) == 4 {
+			d, err := replayDelay(args[3])
+			if err != nil {
+				return err
+			}
+			params["seconds"] = d.Seconds()
+		}
+		r := buildCommand(root, params)
+		if r.IsError {
+			return errors.New(r.text())
+		}
+		fmt.Println(r.text())
+		return nil
+	case "doctor":
+		if len(args) != 1 {
+			return errors.New("doctor takes no flags")
+		}
+		cfg, err := currentSettings(root)
+		if err != nil {
+			return err
+		}
+		report, err := diagnose(cfg)
+		if report != nil {
+			err = errors.Join(err, json.NewEncoder(os.Stdout).Encode(report))
+		}
+		return err
 	case "config":
 		if len(args) != 1 {
 			return errors.New("config takes no flags")
@@ -64,7 +97,7 @@ func runReplay(root string, argv []string) (runErr error) {
 	model := flags.String("model", "", "model journal in models-logs beside SKILL.md")
 	input := flags.String("log", "", "existing JSONL to read")
 	from := flags.String("from", "", "effective starting step")
-	step := flags.String("step", "0.5", "seconds between completed steps")
+	step := flags.String("step", strconv.FormatFloat(defaultStepInterval.Seconds(), 'f', -1, 64), "seconds between completed steps")
 	dry := flags.Bool("dry-run", false, "validate without connecting")
 	if err := flags.Parse(argv); err != nil {
 		return err
@@ -87,6 +120,12 @@ func runReplay(root string, argv []string) (runErr error) {
 	if err != nil {
 		return err
 	}
+	explicit := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "step" {
+			explicit = true
+		}
+	})
 	delay, err := replayDelay(*step)
 	if err != nil {
 		return err
@@ -142,15 +181,16 @@ func runReplay(root string, argv []string) (runErr error) {
 	receipt["document"] = bound.doc
 	for _, s := range plan {
 		e := s.Request
+		if e.Tool == "verify_part" && !bound.doc.Workflow {
+			receipt["status"] = "environment-error"
+			return errors.New("replay requires 3.5 Rhino plugin")
+		}
 		if e.Units != "" && (e.Units != bound.doc.Units || e.Tolerance != bound.doc.Tolerance) {
 			receipt["status"] = "environment-error"
 			return fmt.Errorf("units or tolerance mismatch at %s", e.ID)
 		}
 	}
 	for i, s := range plan {
-		if i > 0 {
-			time.Sleep(delay)
-		}
 		e := s.Request
 		fmt.Fprintf(os.Stderr, "[%d/%d] %s %s\n", i+1, len(plan), e.ID, e.Label)
 
@@ -160,14 +200,28 @@ func runReplay(root string, argv []string) (runErr error) {
 			receipt["status"] = "error"
 			return err
 		}
+		request.Model, request.Part = e.Model, e.Part
+		request.Progress = stepLabel(e, i+1, len(plan))
+		interval, err := bound.permit(output, request.Progress, delay, true, explicit)
+		if err != nil {
+			receipt["status"] = "control-error"
+			return err
+		}
+		receipt["delayMs"] = interval.Milliseconds()
+		request.FileKey = bound.doc.FileKey
 		requestID := newID()
 		receipt["requestId"] = requestID
 		if err := saveReceipt(); err != nil {
 			return err
 		}
-		value, err := bound.call(request, requestID)
+		value, err := bound.callStep(request, requestID, interval)
+		finishProgress(output, err)
 		if err != nil {
 			receipt["status"] = "error"
+			var rolled *rolledBackError
+			if errors.As(err, &rolled) {
+				receipt["status"] = "rolled_back"
+			}
 			var artifactErr *captureError
 			if errors.As(err, &artifactErr) {
 				receipt["status"] = "artifact-error"

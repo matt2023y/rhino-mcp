@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const serverVersion = "3.5.0"
+
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -62,7 +64,7 @@ func runServer(root string) error {
 		res := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 		switch req.Method {
 		case "initialize":
-			res.Result = map[string]interface{}{"protocolVersion": "2024-11-05", "capabilities": map[string]interface{}{"tools": map[string]interface{}{}}, "serverInfo": map[string]string{"name": "rhino-mcp-server-go", "version": "3.2.0"}}
+			res.Result = map[string]interface{}{"protocolVersion": "2024-11-05", "capabilities": map[string]interface{}{"tools": map[string]interface{}{}}, "serverInfo": map[string]string{"name": "rhino-mcp-server-go", "version": serverVersion}}
 		case "ping":
 			res.Result = map[string]interface{}{}
 		case "tools/list":
@@ -80,7 +82,7 @@ func runServer(root string) error {
 				res.Result = resultError(errors.New("invalid journal metadata"))
 			} else {
 				job := func() { res.Result = rt.invoke(p.Name, p.Arguments, meta); send(res) }
-				if p.Name == "task_status" || p.Name == "task_cancel" {
+				if p.Name == "build_control" || p.Name == "task_status" || p.Name == "task_cancel" {
 					job()
 					continue
 				}

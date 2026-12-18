@@ -59,7 +59,7 @@ func firstNonEmpty(value, fallback string) string {
 
 func prepareTool(name string, args map[string]interface{}) (rhinoRequest, error) {
 	r := rhinoRequest{Params: map[string]interface{}{}}
-	allowed := map[string]map[string]bool{"check_fit": {"first": true, "second": true, "model": true, "axis": true, "expected": true, "mode": true, "tolerance": true}, "verify_assembly": {"model": true, "expected": true}, "inspect": {"part": true, "selected": true, "offset": true}, "script": {"code": true, "lang": true, "parameters": true}, "exec": {"cmd": true, "args": true, "enter": true}, "capture": {"width": true, "height": true}}
+	allowed := map[string]map[string]bool{"verify_part": {"model": true, "part": true, "quantity": true}, "check_fit": {"first": true, "second": true, "model": true, "axis": true, "expected": true, "mode": true, "tolerance": true}, "verify_assembly": {"model": true, "expected": true}, "inspect": {"part": true, "selected": true, "offset": true}, "script": {"code": true, "lang": true, "parameters": true}, "exec": {"cmd": true, "args": true, "enter": true}, "capture": {"width": true, "height": true}}
 	fields, ok := allowed[name]
 	if !ok {
 		return r, errors.New("unknown tool")
@@ -70,6 +70,15 @@ func prepareTool(name string, args map[string]interface{}) (rhinoRequest, error)
 		}
 	}
 	switch name {
+	case "verify_part":
+		model, _ := args["model"].(string)
+		part, _ := args["part"].(string)
+		n, _ := args["quantity"].(float64)
+		if !validSlug(model) || !validSlug(part) || n < 1 || n > 2147483647 || n != float64(int(n)) {
+			return r, errors.New("invalid part snapshot")
+		}
+		r.Action = name
+		r.Params = args
 	case "check_fit":
 		model, _ := args["model"].(string)
 		a, _ := args["first"].(string)
@@ -192,14 +201,17 @@ func prepareTool(name string, args map[string]interface{}) (rhinoRequest, error)
 }
 func toolDefinitions() interface{} {
 	var tools []interface{}
-	_ = json.Unmarshal([]byte(`[
+	if err := json.Unmarshal([]byte(`[
+ {"name":"verify_part","description":"Check one finished part before assembly. Supply journal.model and journal.part.","inputSchema":{"type":"object","properties":{},"required":["journal"],"additionalProperties":false}},
  {"name":"check_fit","description":"Read-only solid interference test of two instance_id values under journal.model. Optionally check world-axis bounding box gap or center offset from first to second.","inputSchema":{"type":"object","properties":{"first":{"type":"string"},"second":{"type":"string"},"axis":{"enum":["x","y","z"],"type":"string"},"mode":{"enum":["gap","center"],"type":"string"},"expected":{"type":"number"},"tolerance":{"type":"number","minimum":0}},"required":["first","second","journal"],"additionalProperties":false}},
  {"name":"verify_assembly","description":"Check tagged geometry, instance identities and quantities against the BOM. Set journal.model.","inputSchema":{"type":"object","properties":{},"required":["journal"],"additionalProperties":false}},
  {"name":"inspect","description":"Read document, layers, selected or named part geometry, dimensions and validity. Pages of 100 objects.","inputSchema":{"type":"object","properties":{"part":{"type":"string"},"selected":{"type":"boolean"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}},
  {"name":"script","description":"Execute one Rhino Python/RhinoScript step. For Python set mcp_result = json.dumps(data) to return JSON.","inputSchema":{"type":"object","properties":{"parameters":{"type":"object","additionalProperties":{"type":"number"},"description":"Only for self-contained idempotent part rebuild scripts. Read json.loads(mcp_params_json)."},"code":{"type":"string"},"lang":{"type":"string","enum":["python","rhinoscript"]}},"required":["code"],"additionalProperties":false}},
  {"name":"exec","description":"Execute a complete noninteractive Rhino macro and record it.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"enter":{"type":"boolean"}},"required":["cmd"],"additionalProperties":false}},
  {"name":"capture","description":"Capture active viewport; PNG is stored beside the model journal.","inputSchema":{"type":"object","properties":{"width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096}},"additionalProperties":false}}
- ]`), &tools)
+ ]`), &tools); err != nil {
+		panic(err)
+	}
 	journal := map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
@@ -220,8 +232,12 @@ func toolDefinitions() interface{} {
 	}
 	var extra []interface{}
 	if err := json.Unmarshal([]byte(`[
+ {"name":"build_sequence","description":"Run explicit Python features one at a time with separate redraws, progress, pause and undo. Halts on the first error. Use only for new features.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"steps":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"part":{"type":"string"},"label":{"type":"string"},"stage":{"type":"string","enum":["shape","fit","detail"]},"code":{"type":"string"},"parameters":{"type":"object","additionalProperties":{"type":"number"}}},"required":["part","label","stage","code"],"additionalProperties":false}}},"required":["model","steps"],"additionalProperties":false}},
+ {"name":"component_library","description":"Snapshot a saved, bound part, list its versions, preview or apply one reviewed Python feature. index is zero-based. Use explicit replace for an existing shape.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"part":{"type":"string"},"action":{"type":"string","enum":["list","snapshot","preview","apply"]},"version":{"type":"string"},"targetModel":{"type":"string"},"targetPart":{"type":"string"},"replace":{"type":"string"},"index":{"type":"integer","minimum":0},"applyDigest":{"type":"string"}},"required":["model","part","action"],"additionalProperties":false}},
+ {"name":"build_control","description":"Control a live build or CLI replay between steps. step permits one operation, speed sets seconds, reset restores default speed.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"action":{"type":"string","enum":["pause","step","resume","stop","speed","reset","status"]},"seconds":{"type":"number","minimum":0,"maximum":3600}},"required":["model","action"],"additionalProperties":false}},
+ {"name":"project_status","description":"Report current parameterized step IDs, dimensions, stale dependencies and replay readiness. Set live=true to check saved component revisions in Rhino without running scripts.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"live":{"type":"boolean"}},"required":["model"],"additionalProperties":false}},
  {"name":"rebuild","description":"Preview a parameterized part replacement and affected steps. Review the source and dimensions before passing back applyDigest to execute only that part.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"step":{"type":"string"},"parameters":{"type":"object","additionalProperties":{"type":"number"}},"applyDigest":{"type":"string"}},"required":["model","step","parameters"],"additionalProperties":false}},
- {"name":"plan","description":"Read a local assembly plan with model alone, or save datum and ordered BOM. First part is root. Each later part needs an earlier base id and fit description.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"datum":{"type":"string"},"parts":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"quantity":{"type":"integer","minimum":1},"base":{"type":"string"},"fit":{"type":"string"}},"required":["id","name","quantity"],"additionalProperties":false}}},"required":["model"],"additionalProperties":false}},
+ {"name":"plan","description":"Read a plan with model alone. New multi-part plans require requirements, overview, datum and ordered parts. First part is root. Each later part needs an earlier base id and fit description.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"requirements":{"type":"string"},"overview":{"type":"string"},"datum":{"type":"string"},"parts":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"quantity":{"type":"integer","minimum":1},"base":{"type":"string"},"fit":{"type":"string"},"links":{"type":"object","description":"Derived dimensions from the base part. Each value is offset plus the sum of parameter times factor.","additionalProperties":{"type":"object","properties":{"offset":{"type":"number"},"terms":{"type":"array","minItems":1,"items":{"type":"object","properties":{"parameter":{"type":"string"},"factor":{"type":"number"}},"required":["parameter","factor"],"additionalProperties":false}}},"required":["terms"],"additionalProperties":false}}},"required":["id","name","quantity"],"additionalProperties":false}}},"required":["model"],"additionalProperties":false}},
  {"name":"task_status","description":"Read recent plugin task status by request id.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
  {"name":"task_cancel","description":"Cancel a queued task by request id. Running Rhino code cannot be interrupted.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}
  ]`), &extra); err != nil {

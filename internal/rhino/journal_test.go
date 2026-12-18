@@ -202,7 +202,7 @@ func mockPlugin(handler http.Handler) *httptest.Server {
 		var req rhinoRequest
 		json.Unmarshal(data, &req)
 		if req.Action == "bind" {
-			json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": `{"target":"fixture","units":"Millimeters","tolerance":0.01}`})
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "data": `{"target":"fixture","workflow":true,"units":"Millimeters","tolerance":0.01}`})
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
