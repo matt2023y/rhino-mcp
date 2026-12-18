@@ -56,6 +56,7 @@ namespace RhinoMcpPlugin
                 _cts = new CancellationTokenSource();
                 var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 EndpointConfiguration localConfig = null;
+                var configReadFailed = false;
                 try
                 {
                     localConfig = EndpointConfiguration.LoadSaved(profile);
@@ -65,9 +66,10 @@ namespace RhinoMcpPlugin
                 {
                     // A missing, unreadable, or stale config must not prevent Rhino
                     // from loading the plugin; fall back to a dynamic endpoint.
-                    RhinoApp.WriteLine($"[RhinoMCP] config.json ignored: {ex.Message}");
+                    configReadFailed = true;
+                    RhinoApp.WriteLine($"[RhinoMCP] config.json ignored, loopback only: {ex.Message}");
                 }
-                _allowLan = localConfig?.AllowLan == true;
+                _allowLan = EndpointConfiguration.ShouldListenOnLan(localConfig, configReadFailed);
                 var reusable = localConfig == null ? FindReusableEndpoint() : null;
                 _token = localConfig?.Token ?? reusable?.Info.Token ?? NewToken();
                 StartListener(localConfig?.Port ?? reusable?.Info.Port ?? 0);

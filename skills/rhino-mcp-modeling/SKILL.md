@@ -84,7 +84,7 @@ description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP ser
 4. 收齐两个目录后，从当前 skill `bin/` 解析 `.yak` 的实际文件名，用用户提供的路径拼出完整 PowerShell 命令：`& "<Rhino安装目录>\System\Yak.exe" install "<Yak放置目录>\<实际Yak文件名>"`。命令中不得保留“实际路径”等占位符；路径必须加引号。给出复制 `.yak` 的来源绝对路径及最终命令，然后只询问命令执行后是否显示安装成功。
 5. 安装成功后只询问“Rhino 是否已经完全退出并重启？”。用户确认前不继续读取配置。Rhino 需要 8.19 或更新版本。
 6. 同一台电脑且已重启：不要让用户复制配置。自行运行 `bin/rhino-tool config`，读取用户目录 `.rhino-mcp/plugin-port-*.json` 或 `.rhino-mcp/config.json`，随后用带 token 的 `/health` 检查连接；输出中不得显示 token。
-7. 不同电脑时默认仅监听回环。优先使用受保护的隧道。确实需要局域网直连时，说明 HTTP 未加密，仅在可信网络使用。用户选择直连后，在 Rhino 主机用户目录 `.rhino-mcp/config.json` 中保留 port、token，加入 `"allowLan":true` 后重启 Rhino。允许的远端来源为 10.x.x.x 和 192.168.x.x。
+7. 插件默认监听局域网，HTTP 未加密，仅在可信网络使用。不同电脑时先核对 Rhino 启动日志中的局域网地址。若只有回环地址，检查 Rhino 主机的 `.rhino-mcp/config.json` 是否损坏或显式设置了 `"allowLan":false`。需要直连时保留 port、token，修复配置并将 false 改为 true 后重启 Rhino。允许的远端来源为 10.x.x.x 和 192.168.x.x。
 8. 引导用户在客户端本机通过受保护方式将地址、端口和 token 写入 skill 根目录 `.env`，参照 `.env.example`。不要在对话中请求或显示 token。设置 MCP 进程环境变量 `RHINO_CONNECTION=remote`，并以相同环境调用工具验证配置和健康状态。不要改名或删除本地配置。
 
 Windows 包为 x64；macOS 程序为 ARM64，仅支持 Apple Silicon。插件为 AnyCPU，以 `.yak` 安装包交付。安装命令如下，将包路径替换为 `bin/` 中解析出的绝对路径：

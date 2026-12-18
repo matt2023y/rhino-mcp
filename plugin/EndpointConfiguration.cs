@@ -10,7 +10,11 @@ namespace RhinoMcpPlugin
     internal sealed class EndpointConfiguration
     {
         [JsonPropertyName("allowLan")]
-        public bool AllowLan { get; set; }
+        public bool AllowLan { get; set; } = true;
+
+        // A broken config could contain an explicit opt-out. Fail closed in that case.
+        internal static bool ShouldListenOnLan(EndpointConfiguration config, bool readFailed) =>
+            !readFailed && (config?.AllowLan ?? true);
 
         [JsonPropertyName("port")]
         public int Port { get; set; }
@@ -32,8 +36,9 @@ namespace RhinoMcpPlugin
         internal static EndpointConfiguration LoadSaved(string profile)
         {
             var path = ConfigPath(profile);
-            if (!File.Exists(path)) return null;
             try { return Validate(JsonSerializer.Deserialize<EndpointConfiguration>(File.ReadAllText(path))); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
             catch (JsonException) { throw new InvalidDataException("Invalid JSON in Rhino MCP config.json."); }
         }
 

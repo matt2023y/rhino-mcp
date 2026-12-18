@@ -20,7 +20,17 @@ static class Program
             var token = new string('a', 44);
             Check(EndpointConfiguration.SaveIfMissing(root, 54321, token), "Initial save");
             var saved = EndpointConfiguration.LoadSaved(root);
-            Check(!saved.AllowLan, "LAN must be opt-in");
+            Check(EndpointConfiguration.ShouldListenOnLan(null, false), "First start must listen on LAN");
+            Check(saved.AllowLan, "New configuration must enable LAN");
+            Check(!EndpointConfiguration.ShouldListenOnLan(null, true), "Unreadable config must stay local");
+            File.WriteAllText(EndpointConfiguration.ConfigPath(root),
+                System.Text.Json.JsonSerializer.Serialize(new { port = 54321, token }));
+            Check(EndpointConfiguration.ShouldListenOnLan(EndpointConfiguration.LoadSaved(root), false),
+                "Legacy configuration without allowLan must enable LAN");
+            File.WriteAllText(EndpointConfiguration.ConfigPath(root),
+                System.Text.Json.JsonSerializer.Serialize(new { port = 54321, token, allowLan = false }));
+            Check(!EndpointConfiguration.ShouldListenOnLan(EndpointConfiguration.LoadSaved(root), false),
+                "Explicit LAN opt-out ignored");
             var bom = new System.Collections.Generic.Dictionary<string, int> { ["lid"] = 1 };
             Check(AssemblyCheck.Verify(bom, new[] { ("lid", "lid-1", true) }).Contains("true"), "BOM check");
             foreach (var bad in new[] { new[] { ("lid", "lid-1", false) }, new[] { ("other", "lid-1", true) },
@@ -58,7 +68,7 @@ static class Program
             Check(EndpointConfiguration.LoadSaved(fresh).Port >= 54000, "Concurrent publish invalid");
             File.WriteAllText(EndpointConfiguration.ConfigPath(root),
                 System.Text.Json.JsonSerializer.Serialize(new { port = 54321, token, allowLan = true }));
-            Check(EndpointConfiguration.LoadSaved(root).AllowLan, "LAN opt-in ignored");
+            Check(EndpointConfiguration.LoadSaved(root).AllowLan, "Explicit LAN setting ignored");
             File.WriteAllText(EndpointConfiguration.ConfigPath(root), "{broken");
             try { EndpointConfiguration.LoadSaved(root); throw new Exception("Accepted broken JSON"); }
             catch (InvalidDataException) { }

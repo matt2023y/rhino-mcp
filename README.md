@@ -38,7 +38,7 @@ src/
 
 插件启动首先读取持久配置；不存在或无法读取时尝试迁移已退出实例的端点配置；仍没有时使用系统分配端口并生成随机 token。监听成功后原子保存首份 `config.json`，每个实例单独发布端点文件。已有配置不被后启动实例覆盖；端口被占用时，新实例改用动态端口和新 token。插件不读取 `.env`，缺少或损坏的 `config.json` 不阻止启动，会走动态配置兜底。
 
-**升级时同步更新插件、server 和 tool**。插件命令端点为 `POST /mcp/v2`，旧版不能混用。健康检查仍是带 Bearer 的 `GET /health`。默认仅监听 127.0.0.1。使用可信局域网直连时在 Rhino 主机的 config.json 中加入 `"allowLan":true` 后重启，支持 10.x.x.x 和 192.168.x.x 来源。HTTP 不加密，跨网络优先使用安全隧道。不要将 token 发到聊天或提交到仓库。
+**升级时同步更新插件、server 和 tool**。插件命令端点为 `POST /mcp/v2`，旧版不能混用。健康检查仍是带 Bearer 的 `GET /health`。默认监听所有 IPv4 接口，仅接受本机 127.0.0.1、10.x.x.x 和 192.168.x.x 来源。首次启动和旧配置缺少 allowLan 时均开启局域网。已有 `"allowLan":false` 继续仅监听本机，删除该字段或改为 true 后重启即可开启。配置损坏或读取失败时仅监听本机。HTTP 不加密，跨网络优先使用安全隧道。不要将 token 发到聊天或提交到仓库。
 
 Go 进程环境变量 `RHINO_CONNECTION` 默认 auto，依次使用实例文件、持久化 config.json、交付根目录 .env。local 仅使用本机配置，remote 仅读取 .env 的 RHINO_HOST、RHINO_PORT、RHINO_TOKEN（至少 32 字符）及可选 RHINO_REQUEST_TIMEOUT_MS（默认 120000，上限 600000）。本地端点始终指向回环。用 `make config` 查看候选，多个实例必须设置 `RHINO_INSTANCE_PID` 选中唯一 PID。每次 MCP 会话及独立重放只绑定一次，插件在 UI 线程校验实例、文档运行序号、单位、容差。切换目标后需重新启动 MCP 会话。
 
@@ -149,7 +149,7 @@ dotnet run --project .\plugin\tests\ConfigTests.csproj
 
 - `check_fit` 按 journal.model、first 和 second 定位两个唯一实例。对闭合 Brep、挤出和 Block 的实体副本做布尔相交，支持选填世界轴向包围盒间距或中心偏移约束。最多检查 4096 对子实体。相交体积大于零或尺寸超差会阻止重放；布尔失败、开放几何及不支持类型不会当作合格。结果不代表全行程无干涉。
 - `script.parameters` 登记可独立重建的 Python 零件参数。使用 `json.loads(mcp_params_json)` 读取。调用 `rebuild` 提交 model、step、parameters 预览影响。核对脚本和尺寸后带上 applyDigest 执行，写入替代步骤。摘要绑定 BOM、日志及变更参数，原 Rhino 文档必须仍处于绑定状态。仅执行指定脚本，用户手动修改的几何需脚本另行校验。
-- 装配核对和配合检查会自动引用有效参数化步骤。修改后重新核对并替代失效检查。完整示例见 [Skill](skills/rhino-mcp-modeling/SKILL.md)。局域网沿用 HTTP 和 Bearer，保持 allowLan 按需启用。
+- 装配核对和配合检查会自动引用有效参数化步骤。修改后重新核对并替代失效检查。完整示例见 [Skill](skills/rhino-mcp-modeling/SKILL.md)。局域网沿用 HTTP 和 Bearer，默认开启，按需设 allowLan 为 false 关闭。
 
 ### 截图
 

@@ -9,7 +9,7 @@
 - 启动：用户 `.rhino-mcp/config.json` → 已退出实例的旧端点 → 生成端口/token。缺少或无法读取 `config.json` 时自动走兜底，不阻止插件加载；首次结果持久化，当前进程单独发布发现文件。
 - 已有端口冲突时，临时端口使用新 token，原持久配置保留。关闭时清理进程文件，不删除 config.json。
 
-默认只监听回环地址。可信局域网直连需在 config.json 中显式设置 allowLan 为 true 后重启。配置实现位于 EndpointConfiguration.cs；全套使用及配置细节见上级 README。
+默认开启局域网监听，未配置 allowLan 时同样开启。设置 allowLan 为 false 后重启可限制为本机。配置损坏或读取失败时仅监听本机。配置实现位于 EndpointConfiguration.cs；全套使用及配置细节见上级 README。
 
 ## Yak 打包
 
