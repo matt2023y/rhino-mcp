@@ -44,7 +44,7 @@ description: 安装和配置 Rhino MCP 插件与连接，并通过 Rhino MCP ser
 
 `config.json` 不接受远程地址；其中的 `addresses` 即使存在也会被忽略。`addresses` 只会出现在插件生成的活动端点文件中。远程主机必须通过 skill 根目录 `.env` 的 `RHINO_HOST` 设置。
 
-Windows 包为 x64；macOS 程序为 Universal（Apple Silicon/Intel）。插件为 AnyCPU，以 `.yak` 安装包交付。安装命令如下，将包路径替换为 `bin/` 中解析出的绝对路径：
+Windows 包为 x64；macOS 程序为 ARM64，仅支持 Apple Silicon。插件为 AnyCPU，以 `.yak` 安装包交付。安装命令如下，将包路径替换为 `bin/` 中解析出的绝对路径：
 
 Windows PowerShell 命令结构（交互流程中必须先收集两个目录，再替换成完整实际路径）：
 ```powershell

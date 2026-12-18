@@ -1,12 +1,16 @@
 .DEFAULT_GOAL := help
 DOTNET ?= dotnet
+UPX ?= upx
+UPX_FLAGS ?= --best
+DITTO ?= ditto
+MACOS_BIN_DIR ?= .build/macos
 YAK ?= $(CURDIR)/yak
 YAK_PLATFORM ?= any
 YAK_DOTNET_ROOT ?= $(if $(DOTNET_ROOT),$(DOTNET_ROOT),$(shell $(DOTNET) --list-runtimes 2>/dev/null | sed -n 's|^Microsoft.NETCore.App 8\.[^[]*\[\(.*\)/shared/Microsoft.NETCore.App\]$$|\1|p' | head -n 1))
-.PHONY: help build build-windows build-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
+.PHONY: help build build-windows build-macos compress-macos test check plugin plugin-test config server package package-windows package-macos package-plugin package-assemble-windows package-assemble-macos
 
 help:
-	@echo "build / build-windows; build-macos; package: both platforms; package-windows; package-macos; package-plugin: existing RHP to Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; check: tests, vet and plugin build; plugin; plugin-test; config; server"
+	@echo "build / build-windows (UPX); build-macos (macOS arm64 + APFS compression); compress-macos MACOS_BIN_DIR=/path/to/bin; package: both platforms; package-windows; package-macos; package-plugin: existing RHP to Yak; package-assemble-windows / package-assemble-macos: package existing builds; test; check: tests, vet and plugin build; plugin; plugin-test; config; server"
 
 build: build-windows build-macos plugin
 
@@ -16,17 +20,34 @@ build-windows: export CGO_ENABLED=0
 build-windows:
 	go build -trimpath -ldflags="-s -w" -o .build/windows/rhino-mcp-server.exe ./cmd/rhino-mcp-server
 	go build -trimpath -ldflags="-s -w" -o .build/windows/rhino-tool.exe ./cmd/rhino-tool
+	$(UPX) $(UPX_FLAGS) .build/windows/rhino-mcp-server.exe .build/windows/rhino-tool.exe
 
 build-macos: export GOOS=darwin
 build-macos: export CGO_ENABLED=0
 build-macos:
-	GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o .build/macos/amd64/rhino-mcp-server ./cmd/rhino-mcp-server
-	GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o .build/macos/amd64/rhino-tool ./cmd/rhino-tool
-	GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o .build/macos/arm64/rhino-mcp-server ./cmd/rhino-mcp-server
-	GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o .build/macos/arm64/rhino-tool ./cmd/rhino-tool
-	lipo -create .build/macos/amd64/rhino-mcp-server .build/macos/arm64/rhino-mcp-server -output .build/macos/rhino-mcp-server
-	lipo -create .build/macos/amd64/rhino-tool .build/macos/arm64/rhino-tool -output .build/macos/rhino-tool
+	mkdir -p .build/macos
+	rm -f .build/macos/rhino-mcp-server .build/macos/rhino-tool
+	GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o .build/macos/rhino-mcp-server ./cmd/rhino-mcp-server
+	GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o .build/macos/rhino-tool ./cmd/rhino-tool
 	codesign --force --sign - .build/macos/rhino-mcp-server .build/macos/rhino-tool
+	$(MAKE) compress-macos MACOS_BIN_DIR=.build/macos
+
+# Store the Mach-O files using APFS/HFS+ transparent compression when supported.
+compress-macos:
+	@set -eu; \
+	dir="$(abspath $(MACOS_BIN_DIR))"; \
+	stage=$$(mktemp -d "$$dir/.compress.XXXXXX"); \
+	trap 'rmdir "$$stage" 2>/dev/null || true' EXIT; \
+	for name in rhino-mcp-server rhino-tool; do \
+		binary="$$dir/$$name"; \
+		$(DITTO) --hfsCompression "$$binary" "$$stage/$$name"; \
+		mv -f "$$stage/$$name" "$$binary"; \
+		if /bin/ls -lO "$$binary" | /usr/bin/grep -q ' compressed '; then \
+			echo "APFS/HFS+ compressed: $$binary"; \
+		else \
+			echo "Filesystem compression unavailable: $$binary" >&2; \
+		fi; \
+	done
 
 test:
 	go test ./...
@@ -75,7 +96,7 @@ package-assemble-windows package-assemble-macos:
 	skill=rhino-mcp-modeling; \
 	case "$$platform" in \
 		windows) ext=.exe; archive="$$skill-windows-amd64.zip" ;; \
-		macos) ext=; archive="$$skill-macos-universal.zip" ;; \
+		macos) ext=; archive="$$skill-macos-arm64.zip" ;; \
 	esac; \
 	set -- .build/yak-package/*.yak; \
 	if [ "$$#" -ne 1 ] || [ ! -f "$$1" ]; then \
@@ -95,8 +116,14 @@ package-assemble-windows package-assemble-macos:
 	cp -p "skills/$$skill/SKILL.md" .env.example "$$stage/$$skill/"; \
 	cp -p "skills/$$skill/scripts/inspect.py" "$$stage/$$skill/scripts/"; \
 	cp -p "skills/$$skill/models-logs/.gitkeep" "$$stage/$$skill/models-logs/"; \
-	cp -p ".build/$$platform/rhino-mcp-server$$ext" ".build/$$platform/rhino-tool$$ext" "$$yak" "$$stage/$$skill/bin/"; \
-	if [ "$$platform" = macos ]; then chmod 755 "$$stage/$$skill/bin/rhino-mcp-server" "$$stage/$$skill/bin/rhino-tool"; fi; \
+	if [ "$$platform" = macos ]; then \
+		$(DITTO) --hfsCompression .build/macos/rhino-mcp-server "$$stage/$$skill/bin/rhino-mcp-server"; \
+		$(DITTO) --hfsCompression .build/macos/rhino-tool "$$stage/$$skill/bin/rhino-tool"; \
+		cp -p "$$yak" "$$stage/$$skill/bin/"; \
+		chmod 755 "$$stage/$$skill/bin/rhino-mcp-server" "$$stage/$$skill/bin/rhino-tool"; \
+	else \
+		cp -p ".build/$$platform/rhino-mcp-server$$ext" ".build/$$platform/rhino-tool$$ext" "$$yak" "$$stage/$$skill/bin/"; \
+	fi; \
 	(cd "$$stage" && zip -q -X "$$archive" \
 		"$$skill/SKILL.md" "$$skill/scripts/inspect.py" \
 		"$$skill/bin/rhino-mcp-server$$ext" "$$skill/bin/rhino-tool$$ext" \

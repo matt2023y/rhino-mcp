@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-10-08 — 增加 Windows UPX 与 macOS 原生二进制压缩
+
+- `make build-windows` 和 `scripts/build.ps1` 在 Go 构建后使用 UPX 压缩 server 和 tool；Make 入口通过 `UPX` / `UPX_FLAGS` 配置，PowerShell 入口通过 `-UpxPath` / `-UpxArgs` 配置。
+- macOS ARM64 二进制完成签名后，使用系统 `ditto --hfsCompression` 在支持的 APFS/HFS+ 卷上透明压缩；`make compress-macos MACOS_BIN_DIR=...` 可对已安装目录执行同样处理。macOS package 文件夹中的二进制也会透明压缩；README 说明从 ZIP 提取时启用文件系统压缩的命令。
+- 根据目标平台只需 Apple Silicon 的要求，`build-macos` 改为仅构建 ARM64，去掉 Universal/lipo；macOS ZIP 文件名和安装说明同步标记为 arm64。
+- UPX `--force-macos` 虽可打包 Mach-O，但本机压缩产物被系统终止；不将该模式用于 macOS 构建。
+
 ## 2026-09-27 — 修复截图空图误报和大图响应截断
 
 - `plugin/RhinoMcpPlugin.csproj` 在构建时自动生成 `yyyy.M.d.Hmm` 形式的 Yak 版本号（年、月、日、时分均用点分隔；月、日不补前导零，避免 Yak 版本解析歧义）；`plugin/manifest.yml` 保持 `version: $version`，Yak 会从程序集版本生成包版本和文件名。

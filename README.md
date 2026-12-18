@@ -50,11 +50,11 @@ Go server/tool 优先读取最新的活动端点，其次 `config.json`，都不
 
 ```sh
 make -C src package-windows   # Windows x64
-make -C src package-macos     # macOS Universal：Intel + Apple Silicon
+make -C src package-macos     # macOS ARM64：Apple Silicon
 make -C src package           # 两个平台
 ```
 
-需要 Go 1.22+、兼容 net7.0 的 .NET SDK、Yak，以及 `make`、POSIX shell、`zip` 和常用文件命令（`mktemp/cp/chmod/mv/rm`）；当前根目录 Yak 使用 .NET 8。macOS Universal 构建另外需要 macOS 的 `lipo`（Xcode Command Line Tools）和 `codesign`。Windows 可安装 MSYS2 工具并加入 PATH，再运行 `powershell -File .\scripts\package.ps1`，脚本构建后调用 Makefile 的 shell 打包命令；默认调用 Rhino 8 自带的 Yak，可用 `-Yak` 指定其他路径。
+需要 Go 1.22+、兼容 net7.0 的 .NET SDK、Yak，以及 `make`、POSIX shell、`zip` 和常用文件命令（`mktemp/cp/chmod/mv/rm`）；当前根目录 Yak 使用 .NET 8。macOS ARM64 构建另外需要 macOS 的 `codesign`；产物仅支持 Apple Silicon。Windows 可安装 MSYS2 工具并加入 PATH，再运行 `powershell -File .\scripts\package.ps1`，脚本构建后调用 Makefile 的 shell 打包命令；默认调用 Rhino 8 自带的 Yak，可用 `-Yak` 指定其他路径。
 
 Makefile 打包会编译对应平台的两个 Go 程序，并将现有 Release 插件用 Yak 打包；插件源码有变动时先执行 `make plugin`。然后按文件清单复制并生成各平台的 ZIP。两个 ZIP 的插件均以 `bin/*.yak` 安装包交付，`.rhp` 和依赖清单仅保留在 `.yak` 内部。输出：
 
@@ -69,7 +69,7 @@ dist/
 │       ├── .env.example
 │       └── models-logs/.gitkeep
 └── macos/
-    ├── rhino-mcp-modeling-macos-universal.zip
+    ├── rhino-mcp-modeling-macos-arm64.zip
     └── rhino-mcp-modeling/
         ├── SKILL.md
         ├── bin/
@@ -89,12 +89,26 @@ dist/
 
 ## 构建
 
-Go 1.22+，仅标准库。`make build` / `make build-windows` 构建 Windows amd64；`make build-macos` 构建 macOS Universal。Windows 也可使用：
+Go 1.22+，仅标准库。`make build` / `make build-windows` 构建 Windows amd64，并使用 UPX 压缩两个可执行文件；需要在构建机安装 UPX，可用 `UPX=/path/to/upx` 指定程序路径、用 `UPX_FLAGS=--best` 覆盖压缩参数。Windows PowerShell 入口也会压缩，可用 `-UpxPath` 和 `-UpxArgs` 指定 UPX 路径和参数：
 
 ```powershell
-.\scripts\build.ps1
+.\scripts\build.ps1 -UpxPath 'C:\Tools\upx.exe' -UpxArgs '--best'
 go test ./...
 ```
+
+`make build-macos` 仅构建 Apple Silicon ARM64 Mach-O、签名后，使用 macOS 自带的 `ditto --hfsCompression` 将两个可执行文件存为 APFS/HFS+ 透明压缩文件；系统读取时仍得到原始二进制内容。可单独压缩其他目录中的这两个文件：
+
+```sh
+make compress-macos MACOS_BIN_DIR=/path/to/rhino-mcp-modeling/bin
+```
+
+macOS `package-macos` 生成的 `dist/macos/rhino-mcp-modeling/` 文件夹中的二进制也会使用文件系统压缩。ZIP 不保存 APFS 压缩属性；下载后若要让解压出的文件继续使用 APFS/HFS+ 透明压缩，在支持该功能的卷上使用：
+
+```sh
+ditto --hfsCompression -x -k dist/macos/rhino-mcp-modeling-macos-arm64.zip /path/to/skill-parent
+```
+
+UPX 的 `--force-macos` 虽可压缩 Mach-O，但当前 UPX 已关闭 macOS 支持；本机试运行被系统终止，因此不用于 macOS 产物。
 
 插件沿用原项目 RhinoCommon 8.19 与 net7.0，使用 AnyCPU 以兼容两个系统，用兼容 .NET SDK 构建：
 
